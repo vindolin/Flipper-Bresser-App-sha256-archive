@@ -1,0 +1,13 @@
+App(
+    appid="bresser_weather",
+    name="Bresser Weather",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="bresser_weather_app",
+    stack_size=3 * 1024,
+    fap_version="1.0",
+    fap_category="Sub-GHz",
+    fap_description="Scan Bresser 868 MHz weather stations",
+    fap_author="tulpe",
+    fap_icon="icon.png",
+    sources=["bresser_weather.c", "bresser_protocol.c"],
+)

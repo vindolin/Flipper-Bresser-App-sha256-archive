@@ -1,0 +1,908 @@
+/*
+ * Bresser 868.3 MHz weather station scanner for Flipper Zero.
+ *
+ * Receives the FSK-PCM transmissions of Bresser 5-in-1 and 6-in-1 weather
+ * sensors with the internal CC1101 and displays the decoded values.
+ */
+#include <furi.h>
+#include <furi_hal.h>
+#include <gui/gui.h>
+#include <gui/view.h>
+#include <gui/view_dispatcher.h>
+#include <notification/notification.h>
+#include <notification/notification_messages.h>
+
+/* Must come from the SDK: the CC1101 register file is not laid out in
+ * ascending MDMCFG order, so hand-written addresses are easy to get wrong. */
+#include <cc1101_regs.h>
+#include "bresser_protocol.h"
+
+#define TAG "BresserWeather"
+
+#define SENSOR_MAX 8
+#define STALE_MS (10 * 60 * 1000)
+#define REFRESH_MS 500
+
+#define BRESSER_FREQUENCY 868300000u
+
+typedef enum {
+    ViewIdMain,
+    ViewIdDetail,
+} ViewId;
+
+typedef struct {
+    bool used;
+    BresserProtocol protocol;
+    uint32_t id;
+    uint8_t sensor_type;
+    uint8_t channel;
+    bool battery_ok;
+    bool startup;
+    uint8_t fields;
+
+    float temp_c;
+    uint8_t humidity;
+    float wind_avg_ms;
+    float wind_gust_ms;
+    float wind_dir_deg;
+    float rain_mm;
+    float uv;
+    uint8_t soil_moisture_pct;
+
+    float rssi;
+    uint32_t last_seen;
+    uint32_t frames;
+} Sensor;
+
+typedef struct {
+    Gui* gui;
+    ViewDispatcher* dispatcher;
+    View* view_main;
+    View* view_detail;
+    NotificationApp* notifications;
+
+    FuriMutex* mutex;
+    FuriTimer* timer;
+
+    volatile int32_t last_rssi_dbm;
+    volatile uint32_t packets_seen;
+    volatile uint32_t decode_errors;
+    volatile uint32_t fifo_errors;
+
+    FuriThread* rx_thread;
+    volatile bool rx_running;
+    bool radio_ok;
+
+    Sensor sensors[SENSOR_MAX];
+    uint8_t sensor_count;
+    uint8_t selected;
+    uint32_t frames_total;
+    uint32_t last_frame_tick;
+    bool have_frame;
+
+    bool frame_event_pending;
+    BresserReading pending_reading;
+    float pending_rssi;
+    bool pending_is_new;
+} App;
+
+#define EVENT_FRAME 1
+
+/*
+ * CC1101 register set for 868.3 MHz, 2-FSK, 8.21 kBaud, 57 kHz deviation,
+ * 270 kHz RX bandwidth.  Packet mode with 16/16-bit sync word AA 2D and a
+ * fixed packet length of 27 bytes (0xD4 + 26 payload bytes).
+ *
+ * Register/value pairs, terminated by 0x00, followed by the 8-byte PATABLE.
+ * The values are the proven Flipper Sub-GHz 2-FSK settings; the addresses
+ * MUST be taken from cc1101_regs.h because on this chip the modem block runs
+ * MDMCFG4 -> MDMCFG0 (descending) and FOCCFG/AGCCTRL sit at 0x19..0x1D.
+ */
+static const uint8_t bresser_radio_preset[] = {
+    CC1101_IOCFG0, 0x06, // GDO0: assert on sync word, deassert at packet end
+    CC1101_FIFOTHR, 0x47, // RX FIFO threshold 32 bytes
+    CC1101_SYNC1, 0xAA, // sync word high byte
+    CC1101_SYNC0, 0x2D, // sync word low byte
+    CC1101_PKTLEN, 0x1B, // 27 bytes = 0xD4 + 26 byte payload (fixed length)
+    CC1101_PKTCTRL1, 0x00, // no address check, no status append, PQT off
+    CC1101_PKTCTRL0, 0x00, // fixed length, FIFO mode, no CRC, no whitening
+    CC1101_FSCTRL1, 0x06, // IF = 26 MHz / 2^10 * 6 = 152.3 kHz
+    CC1101_MDMCFG4, 0x68, // DRATE_E = 8; RX filter BW 270 kHz (CHANBW_E=1,M=2)
+    CC1101_MDMCFG3, 0x4B, // DRATE_M = 75 -> 8.21 kBaud
+    CC1101_MDMCFG2, 0x02, // 2-FSK, data filter on, 16/16 bit sync word
+    CC1101_MDMCFG1, 0x22, // 4 byte preamble, CHANSPC_E = 2
+    CC1101_MDMCFG0, 0x00, // channel spacing (CHANNR = 0, unused)
+    CC1101_DEVIATN, 0x51, // deviation 57.1 kHz
+    CC1101_MCSM1, 0x0C, // RXOFF_MODE = stay in RX, TXOFF_MODE = IDLE
+    CC1101_MCSM0, 0x18, // autocalibrate on IDLE->RX/TX, PO_TIMEOUT 64
+    CC1101_FOCCFG, 0x16, // frequency offset compensation, limit BW/4
+    CC1101_AGCCTRL2, 0x07, // max LNA/LNA2 gain, MAGN_TARGET 42 dB
+    CC1101_AGCCTRL1, 0x00, // LNA2 gain reduced first, no relative CS offset
+    CC1101_AGCCTRL0, 0x91, // medium hysteresis, 16 sample AGC filter
+    CC1101_WORCTRL, 0xFB, // WOR unused
+    CC1101_FREND1, 0x56, // front end RX current settings
+    CC1101_FREND0, 0x10, // front end TX / PATABLE index
+    0x00, 0x00, // end of register list
+    0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // PATABLE (12 dBm entry)
+};
+
+
+
+/*
+ * ViewDispatcher/View passes the view *model* to draw callbacks (input
+ * callbacks get view context instead).  The model is therefore a pointer slot
+ * holding the App instance; reading the view context in a draw callback would
+ * interpret one byte of heap as the whole app state.
+ */
+static App* app_from_model(void* context) {
+    return *(App**)context;
+}
+
+static void refresh_view(View* view) {
+    with_view_model(
+        view,
+        uint8_t* model,
+        { UNUSED(model); },
+        true);
+}
+
+static const char* sensor_type_short(BresserProtocol protocol, uint8_t type) {
+    if(protocol == BresserProtocol5in1) {
+        if(type >= 0x39 && type <= 0x3b) return "Rain gauge";
+        return "Weather 5in1";
+    }
+    switch(type) {
+    case 0:
+    case 1:
+        return "Weather station";
+    case 2:
+        return "Thermo/hygro";
+    case 3:
+        return "Pool sensor";
+    case 4:
+        return "Soil sensor";
+    case 5:
+        return "Leak sensor";
+    default:
+        return "Unknown sensor";
+    }
+}
+
+static void format_age(uint32_t ticks, char* out, size_t size) {
+    uint32_t age_s = ticks / 1000;
+    if(age_s < 60) {
+        snprintf(out, size, "%lus", (unsigned long)age_s);
+    } else if(age_s < 3600) {
+        snprintf(out, size, "%lum", (unsigned long)(age_s / 60));
+    } else {
+        snprintf(out, size, "%luh", (unsigned long)(age_s / 3600));
+    }
+}
+
+static void format_temp(const Sensor* sensor, char* out, size_t size) {
+    if(sensor->fields & BresserFieldTemp) {
+        snprintf(out, size, "%4.1fC", (double)sensor->temp_c);
+    } else {
+        snprintf(out, size, " --.-C");
+    }
+}
+
+static void format_humidity(const Sensor* sensor, char* out, size_t size) {
+    if(sensor->fields & BresserFieldSoilMoisture) {
+        snprintf(out, size, "M%u%%", sensor->soil_moisture_pct);
+    } else if(sensor->fields & BresserFieldHumidity) {
+        snprintf(out, size, "%2u%%", sensor->humidity);
+    } else {
+        snprintf(out, size, " --%%");
+    }
+}
+
+static void draw_sensor_row(Canvas* canvas, const Sensor* sensor, uint8_t y, bool selected) {
+    char id[10];
+    char temp[8];
+    char hum[8];
+    char line[32];
+
+    if(sensor->protocol == BresserProtocol6in1) {
+        snprintf(id, sizeof(id), "%08lX", (unsigned long)sensor->id);
+    } else {
+        snprintf(id, sizeof(id), "%02lX", (unsigned long)sensor->id);
+    }
+    format_temp(sensor, temp, sizeof(temp));
+    format_humidity(sensor, hum, sizeof(hum));
+    snprintf(
+        line,
+        sizeof(line),
+        "%c %-8s %s %s",
+        sensor->protocol == BresserProtocol6in1 ? '6' : '5',
+        id,
+        temp,
+        hum);
+
+    if(selected) {
+        canvas_set_color(canvas, ColorBlack);
+        canvas_draw_rbox(canvas, 0, y - 8, 128, 10, 2);
+        canvas_set_color(canvas, ColorWhite);
+    }
+
+    canvas_draw_str(canvas, 2, y, line);
+
+    if((furi_get_tick() - sensor->last_seen) > STALE_MS) {
+        canvas_draw_str(canvas, 122, y, "!");
+    }
+
+    if(selected) {
+        canvas_set_color(canvas, ColorBlack);
+    }
+}
+
+static void draw_main(Canvas* canvas, void* context) {
+    App* app = app_from_model(context);
+    uint8_t count;
+    uint8_t selected;
+    uint32_t frames;
+    bool radio_ok;
+
+    count = app->sensor_count;
+    selected = app->selected;
+    frames = app->frames_total;
+    radio_ok = app->radio_ok;
+
+    canvas_clear(canvas);
+    canvas_set_color(canvas, ColorBlack);
+    canvas_set_font(canvas, FontPrimary);
+    canvas_draw_str(canvas, 2, 10, "Bresser 868.3");
+
+    canvas_set_font(canvas, FontSecondary);
+    char status[12];
+    if(!radio_ok) {
+        snprintf(status, sizeof(status), "radio error");
+    } else {
+        snprintf(status, sizeof(status), "%u found", count);
+    }
+    canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, status);
+    canvas_draw_line(canvas, 0, 13, 127, 13);
+
+    if(count == 0) {
+        canvas_set_font(canvas, FontPrimary);
+        if(radio_ok) {
+            canvas_draw_str_aligned(canvas, 64, 31, AlignCenter, AlignBottom, "Listening...");
+            canvas_set_font(canvas, FontSecondary);
+            char rssi_line[32];
+            snprintf(
+                rssi_line,
+                sizeof(rssi_line),
+                "868.300 MHz   %ld dBm",
+                (long)app->last_rssi_dbm);
+            canvas_draw_str_aligned(
+                canvas, 64, 43, AlignCenter, AlignBottom, rssi_line);
+            canvas_draw_str_aligned(
+                canvas, 64, 54, AlignCenter, AlignBottom, "Bresser 5-in-1 / 6-in-1");
+        } else {
+            canvas_draw_str_aligned(
+                canvas, 64, 33, AlignCenter, AlignBottom, "Radio init failed");
+        }
+    } else {
+        uint8_t first = 0;
+        if(selected >= 4) first = selected - 3;
+        for(uint8_t row = 0; row < 4; ++row) {
+            uint8_t index = first + row;
+            if(index >= count) break;
+            if(!app->sensors[index].used) continue;
+            draw_sensor_row(canvas, &app->sensors[index], 22 + row * 10, index == selected);
+        }
+    }
+
+    canvas_set_color(canvas, ColorBlack);
+    canvas_draw_line(canvas, 0, 54, 127, 54);
+    canvas_set_font(canvas, FontSecondary);
+    if(count == 0) {
+        canvas_draw_str(canvas, 2, 63, "Waiting for a sensor...");
+    } else {
+        char footer[32];
+        snprintf(
+            footer,
+            sizeof(footer),
+            "%u sensors  %lu frames",
+            count,
+            (unsigned long)frames);
+        canvas_draw_str(canvas, 2, 63, footer);
+    }
+}
+
+static void draw_detail(Canvas* canvas, void* context) {
+    App* app = app_from_model(context);
+    Sensor sensor = {0};
+    bool valid = false;
+
+    if(app->sensor_count > 0 && app->selected < app->sensor_count) {
+        sensor = app->sensors[app->selected];
+        valid = sensor.used;
+    }
+
+    canvas_clear(canvas);
+    canvas_set_color(canvas, ColorBlack);
+    canvas_set_font(canvas, FontPrimary);
+
+    if(!valid) {
+        canvas_draw_str_aligned(
+            canvas, 64, 32, AlignCenter, AlignBottom, "No sensor selected");
+        return;
+    }
+
+    char header[16];
+    if(sensor.protocol == BresserProtocol6in1) {
+        snprintf(header, sizeof(header), "%08lX", (unsigned long)sensor.id);
+    } else {
+        snprintf(header, sizeof(header), "ID %02lX", (unsigned long)sensor.id);
+    }
+    canvas_draw_str(canvas, 2, 10, header);
+
+    char right[20];
+    char age[8];
+    format_age(furi_get_tick() - sensor.last_seen, age, sizeof(age));
+    snprintf(
+        right,
+        sizeof(right),
+        "%s  %s",
+        bresser_protocol_name(sensor.protocol),
+        age);
+    canvas_set_font(canvas, FontSecondary);
+    canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, right);
+    canvas_draw_line(canvas, 0, 13, 127, 13);
+
+    char temp[8];
+    char hum[8];
+    format_temp(&sensor, temp, sizeof(temp));
+    format_humidity(&sensor, hum, sizeof(hum));
+
+    char line[32];
+
+    /* Temperature / humidity / UV */
+    if(sensor.fields & BresserFieldUv) {
+        snprintf(
+            line,
+            sizeof(line),
+            "T %s  %s UV %.1f",
+            temp,
+            hum,
+            (double)sensor.uv);
+    } else {
+        snprintf(line, sizeof(line), "T %s  %s", temp, hum);
+    }
+    canvas_draw_str(canvas, 2, 22, line);
+
+    /* Wind */
+    if(sensor.fields & BresserFieldWind) {
+        snprintf(
+            line,
+            sizeof(line),
+            "W %.1f/%.1f  Dir %3.0f",
+            (double)sensor.wind_avg_ms,
+            (double)sensor.wind_gust_ms,
+            (double)sensor.wind_dir_deg);
+    } else {
+        snprintf(line, sizeof(line), "Wind --");
+    }
+    canvas_draw_str(canvas, 2, 32, line);
+
+    /* Rain / UV (if not already on line 1) */
+    if(sensor.fields & BresserFieldRain) {
+        snprintf(line, sizeof(line), "Rain %.1fmm", (double)sensor.rain_mm);
+    } else {
+        snprintf(line, sizeof(line), "Rain --");
+    }
+    canvas_draw_str(canvas, 2, 42, line);
+
+    /* Battery / RSSI / channel */
+    char batt[8];
+    snprintf(batt, sizeof(batt), "%s", sensor.battery_ok ? "OK" : "LOW");
+    char channel[6];
+    if(sensor.protocol == BresserProtocol6in1) {
+        snprintf(channel, sizeof(channel), "ch%u", sensor.channel);
+    } else {
+        snprintf(channel, sizeof(channel), "ch-");
+    }
+    if(sensor.rssi > -200.0f && sensor.rssi < 0.0f) {
+        snprintf(
+            line,
+            sizeof(line),
+            "Batt %s  %.0fdBm  %s",
+            batt,
+            (double)sensor.rssi,
+            channel);
+    } else {
+        snprintf(line, sizeof(line), "Batt %s  --dBm  %s", batt, channel);
+    }
+    canvas_draw_str(canvas, 2, 52, line);
+
+    /* Type / frame count */
+    snprintf(
+        line,
+        sizeof(line),
+        "%s  #%lu",
+        sensor_type_short(sensor.protocol, sensor.sensor_type),
+        (unsigned long)sensor.frames);
+    canvas_draw_str(canvas, 2, 62, line);
+}
+
+static uint8_t find_sensor(App* app, BresserProtocol protocol, uint32_t id) {
+    for(uint8_t i = 0; i < app->sensor_count; ++i) {
+        if(app->sensors[i].used && app->sensors[i].protocol == protocol &&
+           app->sensors[i].id == id) {
+            return i;
+        }
+    }
+    return SENSOR_MAX;
+}
+
+static bool apply_reading(App* app, const BresserReading* reading, float rssi) {
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+
+    uint8_t index = find_sensor(app, reading->protocol, reading->id);
+    bool is_new = false;
+    if(index == SENSOR_MAX) {
+        if(app->sensor_count >= SENSOR_MAX) {
+            furi_mutex_release(app->mutex);
+            return false;
+        }
+        index = app->sensor_count++;
+        memset(&app->sensors[index], 0, sizeof(Sensor));
+        app->sensors[index].used = true;
+        app->sensors[index].protocol = reading->protocol;
+        app->sensors[index].id = reading->id;
+        is_new = true;
+    }
+
+    Sensor* sensor = &app->sensors[index];
+    sensor->protocol = reading->protocol;
+    sensor->id = reading->id;
+    sensor->sensor_type = reading->sensor_type;
+    sensor->channel = reading->channel;
+    sensor->battery_ok = reading->battery_ok;
+    sensor->startup = reading->startup;
+
+    if(reading->fields & BresserFieldTemp) {
+        sensor->fields |= BresserFieldTemp;
+        sensor->temp_c = reading->temp_c;
+    }
+    if(reading->fields & BresserFieldHumidity) {
+        sensor->fields |= BresserFieldHumidity;
+        sensor->humidity = reading->humidity;
+        sensor->fields &= (uint8_t)~BresserFieldSoilMoisture;
+    }
+    if(reading->fields & BresserFieldSoilMoisture) {
+        sensor->fields |= BresserFieldSoilMoisture;
+        sensor->soil_moisture_pct = reading->soil_moisture_pct;
+        sensor->fields &= (uint8_t)~BresserFieldHumidity;
+    }
+    if(reading->fields & BresserFieldWind) {
+        sensor->fields |= BresserFieldWind;
+        sensor->wind_avg_ms = reading->wind_avg_ms;
+        sensor->wind_gust_ms = reading->wind_gust_ms;
+        sensor->wind_dir_deg = reading->wind_dir_deg;
+    }
+    if(reading->fields & BresserFieldRain) {
+        sensor->fields |= BresserFieldRain;
+        sensor->rain_mm = reading->rain_mm;
+    }
+    if(reading->fields & BresserFieldUv) {
+        sensor->fields |= BresserFieldUv;
+        sensor->uv = reading->uv;
+    }
+
+    sensor->rssi = rssi;
+    sensor->last_seen = furi_get_tick();
+    sensor->frames++;
+    app->frames_total++;
+    app->last_frame_tick = sensor->last_seen;
+    app->have_frame = true;
+
+    furi_mutex_release(app->mutex);
+    return is_new;
+}
+
+static void handle_packet(App* app, const uint8_t* packet) {
+    BresserReading reading;
+    BresserProtocol protocol = bresser_decode_packet(packet, &reading);
+    if(protocol == BresserProtocolNone) {
+        app->decode_errors++;
+        return;
+    }
+
+    float rssi = furi_hal_subghz_get_rssi();
+    bool is_new = apply_reading(app, &reading, rssi);
+
+    /* Do not log or notify from the Sub-GHz worker thread: its stack is
+     * small, and float formatting there can overflow it. */
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    app->pending_reading = reading;
+    app->pending_rssi = rssi;
+    app->pending_is_new = is_new;
+    app->frame_event_pending = true;
+    furi_mutex_release(app->mutex);
+
+    view_dispatcher_send_custom_event(app->dispatcher, EVENT_FRAME);
+}
+
+static bool custom_event_callback(void* context, uint32_t event) {
+    App* app = context;
+    if(event != EVENT_FRAME) return false;
+
+    BresserReading reading;
+    float rssi;
+    bool is_new;
+    bool have = false;
+
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    if(app->frame_event_pending) {
+        reading = app->pending_reading;
+        rssi = app->pending_rssi;
+        is_new = app->pending_is_new;
+        app->frame_event_pending = false;
+        have = true;
+    }
+    furi_mutex_release(app->mutex);
+
+    if(!have) return true;
+
+    if(is_new) {
+        notification_message(app->notifications, &sequence_blink_green_100);
+    }
+
+    /* Integer-only log keeps the stack usage predictable. */
+    FURI_LOG_I(
+        TAG,
+        "%s id=%08lX type=%u ch=%u T10=%ld H=%u W10=%ld/%ld dir=%ld rain10=%ld rssi=%ld",
+        bresser_protocol_name(reading.protocol),
+        (unsigned long)reading.id,
+        reading.sensor_type,
+        reading.channel,
+        (long)(reading.temp_c * 10.0f),
+        reading.humidity,
+        (long)(reading.wind_avg_ms * 10.0f),
+        (long)(reading.wind_gust_ms * 10.0f),
+        (long)reading.wind_dir_deg,
+        (long)(reading.rain_mm * 10.0f),
+        (long)rssi);
+    return true;
+}
+
+static uint8_t cc1101_read_reg_raw(uint8_t addr, bool status) {
+    uint8_t tx[2] = {(uint8_t)(addr | 0x80 | (status ? 0x40 : 0x00)), 0};
+    uint8_t rx[2] = {0};
+    furi_hal_spi_acquire(&furi_hal_spi_bus_handle_subghz);
+    furi_hal_spi_bus_trx(&furi_hal_spi_bus_handle_subghz, tx, rx, sizeof(tx), 1000);
+    furi_hal_spi_release(&furi_hal_spi_bus_handle_subghz);
+    return rx[1];
+}
+
+static void log_radio_registers(void) {
+    uint8_t mdm4 = cc1101_read_reg_raw(CC1101_MDMCFG4, false);
+    uint8_t mdm3 = cc1101_read_reg_raw(CC1101_MDMCFG3, false);
+    uint8_t d_rate_e = mdm4 & 0x0f;
+    uint8_t d_rate_m = mdm3;
+    /* DRATE = (256 + DRATE_M) * 2^DRATE_E * f_xosc / 2^28 */
+    uint32_t baud = (uint32_t)(((uint64_t)(256 + d_rate_m) << d_rate_e) * 26000000ULL / 268435456ULL);
+
+    char msg[160];
+    snprintf(
+        msg,
+        sizeof(msg),
+        "regs part=%02X ver=%02X freq=%02X%02X%02X mdm4=%02X mdm3=%02X mdm2=%02X mdm1=%02X mdm0=%02X dev=%02X baud=%lu pkt0=%02X pktlen=%02X sync=%02X%02X marc=%02X",
+        cc1101_read_reg_raw(0x30, true),
+        cc1101_read_reg_raw(0x31, true),
+        cc1101_read_reg_raw(CC1101_FREQ2, false),
+        cc1101_read_reg_raw(CC1101_FREQ1, false),
+        cc1101_read_reg_raw(CC1101_FREQ0, false),
+        mdm4,
+        mdm3,
+        cc1101_read_reg_raw(CC1101_MDMCFG2, false),
+        cc1101_read_reg_raw(CC1101_MDMCFG1, false),
+        cc1101_read_reg_raw(CC1101_MDMCFG0, false),
+        cc1101_read_reg_raw(CC1101_DEVIATN, false),
+        (unsigned long)baud,
+        cc1101_read_reg_raw(CC1101_PKTCTRL0, false),
+        cc1101_read_reg_raw(CC1101_PKTLEN, false),
+        cc1101_read_reg_raw(CC1101_SYNC1, false),
+        cc1101_read_reg_raw(CC1101_SYNC0, false),
+        cc1101_read_reg_raw(0x35, true));
+    FURI_LOG_I(TAG, "%s", msg);
+}
+
+static uint8_t cc1101_rx_bytes_status(void) {
+    uint8_t tx[2] = {0xFB, 0}; // RXBYTES status register, burst read
+    uint8_t rx[2] = {0};
+    furi_hal_spi_acquire(&furi_hal_spi_bus_handle_subghz);
+    furi_hal_spi_bus_trx(&furi_hal_spi_bus_handle_subghz, tx, rx, sizeof(tx), 1000);
+    furi_hal_spi_release(&furi_hal_spi_bus_handle_subghz);
+    return rx[1];
+}
+
+static void cc1101_read_rx_fifo(uint8_t* data, uint8_t size) {
+    uint8_t tx[64] = {0};
+    uint8_t rx[64] = {0};
+    tx[0] = 0xFF; // FIFO, read, burst
+    furi_hal_spi_acquire(&furi_hal_spi_bus_handle_subghz);
+    furi_hal_spi_bus_trx(
+        &furi_hal_spi_bus_handle_subghz, tx, rx, (size_t)size + 1, 1000);
+    furi_hal_spi_release(&furi_hal_spi_bus_handle_subghz);
+    memcpy(data, &rx[1], size);
+}
+
+/*
+ * The packet engine runs with a fixed PKTLEN of 27 bytes (0xD4 + 26 bytes),
+ * the length of a Bresser 5-in-1 frame.  A 6-in-1 frame carries only 19 bytes
+ * (0xD4 + 18), so the engine pads it with the demodulated background noise
+ * that follows every burst.  That completes the packet within milliseconds,
+ * long before the next transmission ~12 s later, and measurement on a live
+ * 6-in-1 sensor shows every transmission being received (10 frames in 115 s).
+ *
+ * Do NOT try to accept the short frame early and flush the FIFO: SFRX issued
+ * while the packet engine is mid-packet leaves the receiver deaf (verified on
+ * hardware - one frame, then nothing).
+ *
+ * The former "packet[0] == 0x2B, invert everything" branch is gone: the sync
+ * word detector is not polarity agnostic, so an inverted frame can never
+ * produce a sync match and that code was unreachable.
+ */
+static int32_t rx_thread_callback(void* context) {
+    App* app = context;
+
+    while(app->rx_running) {
+        uint8_t status = cc1101_rx_bytes_status();
+        if(status & 0x80) {
+            /* RX FIFO overflow: restart the packet engine. */
+            app->fifo_errors++;
+            furi_hal_subghz_flush_rx();
+        } else if((status & 0x7f) >= 27) {
+            uint8_t packet[27];
+            cc1101_read_rx_fifo(packet, sizeof(packet));
+            if(packet[0] == 0xD4) {
+                app->packets_seen++;
+                handle_packet(app, &packet[1]);
+            } else {
+                furi_hal_subghz_flush_rx();
+            }
+        }
+        furi_delay_ms(3);
+    }
+    return 0;
+}
+
+static void refresh_timer_callback(void* context) {
+    App* app = context;
+    app->last_rssi_dbm = (int32_t)furi_hal_subghz_get_rssi();
+    refresh_view(app->view_main);
+    refresh_view(app->view_detail);
+}
+
+static void radio_start(App* app) {
+    if(!furi_hal_subghz_is_frequency_valid(BRESSER_FREQUENCY)) {
+        FURI_LOG_E(TAG, "Frequency %lu is not valid", (unsigned long)BRESSER_FREQUENCY);
+        app->radio_ok = false;
+        return;
+    }
+
+    furi_hal_subghz_load_custom_preset(bresser_radio_preset);
+    furi_hal_subghz_set_frequency_and_path(BRESSER_FREQUENCY);
+    furi_hal_subghz_flush_rx();
+
+
+    app->rx_running = true;
+    app->rx_thread = furi_thread_alloc_ex("BresserRx", 4096, rx_thread_callback, app);
+    furi_thread_start(app->rx_thread);
+
+    furi_hal_subghz_rx();
+    log_radio_registers();
+    app->radio_ok = true;
+    FURI_LOG_I(TAG, "Listening on 868.300 MHz, 2-FSK 8.21 kBaud (packet mode)");
+}
+
+static void radio_stop(App* app) {
+    if(app->rx_thread) {
+        app->rx_running = false;
+        furi_thread_join(app->rx_thread);
+        furi_thread_free(app->rx_thread);
+        app->rx_thread = NULL;
+    }
+    if(app->radio_ok) {
+        furi_hal_subghz_idle();
+        furi_hal_subghz_sleep();
+    }
+}
+
+static void clear_sensors(App* app) {
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    memset(app->sensors, 0, sizeof(app->sensors));
+    app->sensor_count = 0;
+    app->selected = 0;
+    app->frames_total = 0;
+    app->have_frame = false;
+    furi_mutex_release(app->mutex);
+}
+
+static void remove_selected_sensor(App* app) {
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    if(app->sensor_count > 0 && app->selected < app->sensor_count) {
+        for(uint8_t i = app->selected; i + 1 < app->sensor_count; ++i) {
+            app->sensors[i] = app->sensors[i + 1];
+        }
+        app->sensor_count--;
+        memset(&app->sensors[app->sensor_count], 0, sizeof(Sensor));
+        if(app->sensor_count == 0) {
+            app->selected = 0;
+        } else if(app->selected >= app->sensor_count) {
+            app->selected = app->sensor_count - 1;
+        }
+    }
+    furi_mutex_release(app->mutex);
+}
+
+static void select_previous(App* app) {
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    if(app->sensor_count > 0) {
+        app->selected = (app->selected + app->sensor_count - 1) % app->sensor_count;
+    }
+    furi_mutex_release(app->mutex);
+}
+
+static void select_next(App* app) {
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    if(app->sensor_count > 0) {
+        app->selected = (app->selected + 1) % app->sensor_count;
+    }
+    furi_mutex_release(app->mutex);
+}
+
+static bool main_input_callback(InputEvent* event, void* context) {
+    App* app = context;
+
+    if(event->key == InputKeyBack) {
+        if(event->type == InputTypeShort || event->type == InputTypeLong) {
+            view_dispatcher_stop(app->dispatcher);
+            return true;
+        }
+        return false;
+    }
+
+    if(event->type == InputTypeShort || event->type == InputTypeRepeat) {
+        switch(event->key) {
+        case InputKeyUp:
+        case InputKeyLeft:
+            select_previous(app);
+            refresh_view(app->view_main);
+            return true;
+        case InputKeyDown:
+        case InputKeyRight:
+            select_next(app);
+            refresh_view(app->view_main);
+            return true;
+        case InputKeyOk:
+            if(app->sensor_count > 0) {
+                refresh_view(app->view_detail);
+                view_dispatcher_switch_to_view(app->dispatcher, ViewIdDetail);
+            }
+            return true;
+        default:
+            break;
+        }
+    } else if(event->type == InputTypeLong && event->key == InputKeyOk) {
+        clear_sensors(app);
+        refresh_view(app->view_main);
+        return true;
+    }
+
+    return false;
+}
+
+static bool detail_input_callback(InputEvent* event, void* context) {
+    App* app = context;
+
+    if(event->key == InputKeyBack) {
+        if(event->type == InputTypeShort || event->type == InputTypeLong) {
+            refresh_view(app->view_main);
+            view_dispatcher_switch_to_view(app->dispatcher, ViewIdMain);
+            return true;
+        }
+        return false;
+    }
+
+    if(event->type == InputTypeShort || event->type == InputTypeRepeat) {
+        switch(event->key) {
+        case InputKeyUp:
+        case InputKeyLeft:
+            select_previous(app);
+            refresh_view(app->view_detail);
+            return true;
+        case InputKeyDown:
+        case InputKeyRight:
+            select_next(app);
+            refresh_view(app->view_detail);
+            return true;
+        default:
+            break;
+        }
+    } else if(event->type == InputTypeLong && event->key == InputKeyOk) {
+        remove_selected_sensor(app);
+        refresh_view(app->view_main);
+        view_dispatcher_switch_to_view(app->dispatcher, ViewIdMain);
+        return true;
+    }
+
+    return false;
+}
+
+static View* create_view(App* app, ViewDrawCallback draw, ViewInputCallback input) {
+    View* view = view_alloc();
+    view_set_context(view, app); /* input callbacks receive this */
+    view_allocate_model(view, ViewModelTypeLockFree, sizeof(App*));
+    with_view_model(view, App** model, { *model = app; }, false);
+    view_set_draw_callback(view, draw);
+    view_set_input_callback(view, input);
+    return view;
+}
+
+static App* app_alloc(void) {
+    App* app = malloc(sizeof(App));
+    memset(app, 0, sizeof(App));
+
+
+    app->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
+
+    app->notifications = furi_record_open(RECORD_NOTIFICATION);
+    app->gui = furi_record_open(RECORD_GUI);
+
+    app->view_main = create_view(app, draw_main, main_input_callback);
+    app->view_detail = create_view(app, draw_detail, detail_input_callback);
+
+    app->dispatcher = view_dispatcher_alloc();
+    view_dispatcher_set_event_callback_context(app->dispatcher, app);
+    view_dispatcher_set_custom_event_callback(app->dispatcher, custom_event_callback);
+    view_dispatcher_add_view(app->dispatcher, ViewIdMain, app->view_main);
+    view_dispatcher_add_view(app->dispatcher, ViewIdDetail, app->view_detail);
+    view_dispatcher_attach_to_gui(app->dispatcher, app->gui, ViewDispatcherTypeFullscreen);
+
+    /* Bring the radio up *before* the main view is shown: radio_start() takes
+     * tens of milliseconds and nothing repaints until the 500 ms timer tick,
+     * so switching first paints "radio error" for about half a second. */
+    radio_start(app);
+
+    view_dispatcher_switch_to_view(app->dispatcher, ViewIdMain);
+
+    app->timer = furi_timer_alloc(refresh_timer_callback, FuriTimerTypePeriodic, app);
+    furi_timer_start(app->timer, furi_ms_to_ticks(REFRESH_MS));
+
+    return app;
+}
+
+static void app_free(App* app) {
+    furi_timer_stop(app->timer);
+    furi_timer_free(app->timer);
+
+    radio_stop(app);
+
+    view_dispatcher_remove_view(app->dispatcher, ViewIdMain);
+    view_dispatcher_remove_view(app->dispatcher, ViewIdDetail);
+    view_free(app->view_main);
+    view_free(app->view_detail);
+    view_dispatcher_free(app->dispatcher);
+
+    furi_record_close(RECORD_GUI);
+    furi_record_close(RECORD_NOTIFICATION);
+    furi_mutex_free(app->mutex);
+    free(app);
+}
+
+int32_t bresser_weather_app(void* p) {
+    UNUSED(p);
+    App* app = app_alloc();
+
+    if(app->radio_ok) {
+        FURI_LOG_I(TAG, "Bresser weather scanner started");
+    }
+
+    view_dispatcher_run(app->dispatcher);
+    app_free(app);
+    return 0;
+}
