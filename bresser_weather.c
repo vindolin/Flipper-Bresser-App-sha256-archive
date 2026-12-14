@@ -104,7 +104,7 @@ static const uint8_t bresser_radio_preset[] = {
     CC1101_SYNC1, 0xAA, // sync word high byte
     CC1101_SYNC0, 0x2D, // sync word low byte
     CC1101_PKTLEN, 0x1B, // 27 bytes = 0xD4 + 26 byte payload (fixed length)
-    CC1101_PKTCTRL1, 0x00, // no address check, no status append, PQT off
+    CC1101_PKTCTRL1, 0x04, // append RSSI + LQI status bytes to the RX FIFO
     CC1101_PKTCTRL0, 0x00, // fixed length, FIFO mode, no CRC, no whitening
     CC1101_FSCTRL1, 0x06, // IF = 26 MHz / 2^10 * 6 = 152.3 kHz
     CC1101_MDMCFG4, 0x68, // DRATE_E = 8; RX filter BW 270 kHz (CHANBW_E=1,M=2)
@@ -141,7 +141,7 @@ static App* app_from_model(void* context) {
 static void refresh_view(View* view) {
     with_view_model(
         view,
-        uint8_t* model,
+        App** model,
         { UNUSED(model); },
         true);
 }
@@ -243,6 +243,7 @@ static void draw_main(Canvas* canvas, void* context) {
     uint32_t frames;
     bool radio_ok;
 
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
     count = app->sensor_count;
     selected = app->selected;
     frames = app->frames_total;
@@ -308,6 +309,8 @@ static void draw_main(Canvas* canvas, void* context) {
             (unsigned long)frames);
         canvas_draw_str(canvas, 2, 63, footer);
     }
+
+    furi_mutex_release(app->mutex);
 }
 
 static void draw_detail(Canvas* canvas, void* context) {
@@ -315,10 +318,12 @@ static void draw_detail(Canvas* canvas, void* context) {
     Sensor sensor = {0};
     bool valid = false;
 
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
     if(app->sensor_count > 0 && app->selected < app->sensor_count) {
         sensor = app->sensors[app->selected];
         valid = sensor.used;
     }
+    furi_mutex_release(app->mutex);
 
     canvas_clear(canvas);
     canvas_set_color(canvas, ColorBlack);
@@ -358,7 +363,7 @@ static void draw_detail(Canvas* canvas, void* context) {
 
     char line[32];
 
-    /* Temperature / humidity / UV */
+    /* Temperature / humidity / UV (UV may be absent) */
     if(sensor.fields & BresserFieldUv) {
         snprintf(
             line,
@@ -368,7 +373,7 @@ static void draw_detail(Canvas* canvas, void* context) {
             hum,
             (double)sensor.uv);
     } else {
-        snprintf(line, sizeof(line), "T %s  %s", temp, hum);
+        snprintf(line, sizeof(line), "T %s  %s UV --", temp, hum);
     }
     canvas_draw_str(canvas, 2, 22, line);
 
@@ -502,7 +507,7 @@ static bool apply_reading(App* app, const BresserReading* reading, float rssi) {
     return is_new;
 }
 
-static void handle_packet(App* app, const uint8_t* packet) {
+static void handle_packet(App* app, const uint8_t* packet, float rssi) {
     BresserReading reading;
     BresserProtocol protocol = bresser_decode_packet(packet, &reading);
     if(protocol == BresserProtocolNone) {
@@ -510,7 +515,6 @@ static void handle_packet(App* app, const uint8_t* packet) {
         return;
     }
 
-    float rssi = furi_hal_subghz_get_rssi();
     bool is_new = apply_reading(app, &reading, rssi);
 
     /* Do not log or notify from the Sub-GHz worker thread: its stack is
@@ -655,12 +659,15 @@ static int32_t rx_thread_callback(void* context) {
             /* RX FIFO overflow: restart the packet engine. */
             app->fifo_errors++;
             furi_hal_subghz_flush_rx();
-        } else if((status & 0x7f) >= 27) {
-            uint8_t packet[27];
+        } else if((status & 0x7f) >= 29) {
+            /* 27-byte fixed packet + RSSI + LQI appended by the packet engine. */
+            uint8_t packet[29];
             cc1101_read_rx_fifo(packet, sizeof(packet));
             if(packet[0] == 0xD4) {
+                int8_t rssi_raw = (int8_t)packet[27];
+                float rssi = (float)rssi_raw * 0.5f - 74.0f;
                 app->packets_seen++;
-                handle_packet(app, &packet[1]);
+                handle_packet(app, &packet[1], rssi);
             } else {
                 furi_hal_subghz_flush_rx();
             }
@@ -778,12 +785,16 @@ static bool main_input_callback(InputEvent* event, void* context) {
             select_next(app);
             refresh_view(app->view_main);
             return true;
-        case InputKeyOk:
-            if(app->sensor_count > 0) {
+        case InputKeyOk: {
+            furi_mutex_acquire(app->mutex, FuriWaitForever);
+            bool has_sensors = app->sensor_count > 0;
+            furi_mutex_release(app->mutex);
+            if(has_sensors) {
                 refresh_view(app->view_detail);
                 view_dispatcher_switch_to_view(app->dispatcher, ViewIdDetail);
             }
             return true;
+        }
         default:
             break;
         }

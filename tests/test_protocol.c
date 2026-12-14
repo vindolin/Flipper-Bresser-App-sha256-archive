@@ -2,7 +2,6 @@
 
 #include <assert.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 static const uint8_t frame_6in1[BRESSER_PACKET_LEN] = {
@@ -15,62 +14,26 @@ static const uint8_t frame_5in1[BRESSER_PACKET_LEN] = {
     0x12, 0x11, 0xb9, 0x00, 0x00, 0x00, 0x10, 0x60, 0x00, 0x74, 0x82, 0x14, 0x00,
 };
 
-static int frames_decoded;
-
-static bool feed_frame_bits(
-    BresserBitDecoder* decoder,
-    const uint8_t* packet,
-    uint32_t bit_us,
-    bool invert,
-    int jitter_us) {
-    uint8_t frame[7 + BRESSER_PACKET_LEN];
-    memset(frame, 0xaa, 5);
-    frame[5] = 0x2d;
-    frame[6] = 0xd4;
-    memcpy(&frame[7], packet, BRESSER_PACKET_LEN);
-
-    bool level = false;
-    uint32_t run = 1;
-    uint8_t out[BRESSER_PACKET_LEN];
-    bool out_inverted = false;
-    bool got = false;
-
-    for(size_t byte = 0; byte < sizeof(frame); ++byte) {
-        for(int bit = 7; bit >= 0; --bit) {
-            bool value = (frame[byte] >> bit) & 1;
-            if(invert) value = !value;
-            if(value == level) {
-                run++;
-            } else {
-                int32_t jitter = 0;
-                if(jitter_us) jitter = (rand() % (jitter_us * 2 + 1)) - jitter_us;
-                if(bresser_bit_decoder_feed(
-                       decoder, level, run * bit_us + jitter, out, &out_inverted)) {
-                    assert(!got);
-                    assert(memcmp(out, packet, BRESSER_PACKET_LEN) == 0);
-                    got = true;
-                    frames_decoded++;
-                }
-                level = value;
-                run = 1;
-            }
+static uint16_t lfsr_digest16(const uint8_t* message, unsigned bytes, uint16_t gen, uint16_t key) {
+    uint16_t sum = 0;
+    for(unsigned k = 0; k < bytes; ++k) {
+        uint8_t data = message[k];
+        for(int i = 7; i >= 0; --i) {
+            if((data >> i) & 1) sum ^= key;
+            key = (key & 1) ? (uint16_t)((key >> 1) ^ gen) : (uint16_t)(key >> 1);
         }
     }
-    if(bresser_bit_decoder_feed(decoder, level, run * bit_us, out, &out_inverted)) {
-        assert(!got);
-        assert(memcmp(out, packet, BRESSER_PACKET_LEN) == 0);
-        got = true;
-        frames_decoded++;
-    }
-    /* Idle line, next packet starts later.  A frame may also complete here
-     * when its final bits are a run of the same level. */
-    if(bresser_bit_decoder_feed(decoder, level, 50000, out, &out_inverted)) {
-        assert(!got);
-        assert(memcmp(out, packet, BRESSER_PACKET_LEN) == 0);
-        got = true;
-        frames_decoded++;
-    }
-    return got;
+    return sum;
+}
+
+static void build_frame_from_body(uint8_t msg[BRESSER_PACKET_LEN]) {
+    uint16_t digest = lfsr_digest16(&msg[2], 15, 0x8810, 0x5412);
+    msg[0] = (uint8_t)(digest >> 8);
+    msg[1] = (uint8_t)(digest & 0xff);
+    unsigned sum = 0;
+    for(int i = 2; i <= 16; ++i) sum += msg[i];
+    msg[17] = (uint8_t)(0xff - (sum & 0xff));
+    for(int i = 18; i < BRESSER_PACKET_LEN; ++i) msg[i] = 0;
 }
 
 int main(void) {
@@ -104,6 +67,21 @@ int main(void) {
     assert(reading.wind_avg_ms > 3.9f && reading.wind_avg_ms < 4.1f);
     assert(reading.wind_dir_deg == 276.0f);
 
+    /* This station has no UV sensor: 0xff/0xf0 must not become UV 0.0. */
+    assert(!(reading.fields & BresserFieldUv));
+
+    /* Same frame with UV = 1.2 (inverted BCD: 0xFE/0xD0). */
+    uint8_t uv_frame[BRESSER_PACKET_LEN];
+    memcpy(uv_frame, frame_6in1, sizeof(uv_frame));
+    uv_frame[15] = 0xFE; /* ~0x01 -> tens */
+    uv_frame[16] = 0xD0; /* ~0x2x -> ones, flags 0 */
+    build_frame_from_body(uv_frame);
+    proto = bresser_decode_packet(uv_frame, &reading);
+    assert(proto == BresserProtocol6in1);
+    assert(reading.fields & BresserFieldUv);
+    assert(reading.uv > 1.19f && reading.uv < 1.21f);
+    printf("uv frame: UV=%.1f fields=0x%02x\n", (double)reading.uv, reading.fields);
+
     /* Known 5-in-1 professional rain gauge frame. */
     proto = bresser_decode_packet(frame_5in1, &reading);
     printf(
@@ -130,25 +108,6 @@ int main(void) {
     memcpy(broken, frame_5in1, sizeof(broken));
     broken[20] ^= 1;
     assert(bresser_decode_packet(broken, &reading) == BresserProtocolNone);
-
-    /* Bit stream decoding: normal/inverted, 122/124 us bits, jitter. */
-    const uint32_t bit_times[] = {122, 124};
-    for(size_t t = 0; t < sizeof(bit_times) / sizeof(bit_times[0]); ++t) {
-        for(int invert = 0; invert < 2; ++invert) {
-            BresserBitDecoder decoder = {0};
-            decoder.bit_us_x10 = 1218;
-            frames_decoded = 0;
-            srand(1234 + t * 7 + invert);
-            assert(feed_frame_bits(&decoder, frame_6in1, (unsigned long)bit_times[t], invert != 0, 4));
-            assert(feed_frame_bits(&decoder, frame_5in1, (unsigned long)bit_times[t], invert != 0, 6));
-            assert(frames_decoded == 2);
-            printf(
-                "bitstream: bit_us=%lu invert=%d -> %d frames\n",
-                (unsigned long)bit_times[t],
-                invert,
-                frames_decoded);
-        }
-    }
 
     printf("All protocol tests passed.\n");
     return 0;

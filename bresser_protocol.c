@@ -2,10 +2,6 @@
 
 #include <string.h>
 
-#define BIT_US_X10_DEFAULT 1218u /* 8.210 kBaud = 121.8 us per bit */
-#define GAP_US 30000u
-#define MAX_RUN_BITS 128u
-
 static uint16_t lfsr_digest16(
     const uint8_t* message,
     unsigned bytes,
@@ -41,161 +37,6 @@ static bool bcd_nibbles_valid(uint8_t value, uint8_t count) {
 
 static uint8_t bcd_to_u8(uint8_t value) {
     return ((value >> 4) & 0x0f) * 10 + (value & 0x0f);
-}
-
-void bresser_bit_decoder_reset(BresserBitDecoder* decoder) {
-    decoder->shift = 0;
-    decoder->acc_x10 = 0;
-    decoder->bytes[0] = 0;
-    decoder->byte_count = 0;
-    decoder->bit_count = 0;
-    decoder->current_byte = 0;
-    decoder->collecting = false;
-    decoder->inverted = false;
-    decoder->alt_sum_us = 0;
-    decoder->alt_count = 0;
-    decoder->alt_last_us = 0;
-    if(decoder->bit_us_x10 < 700 || decoder->bit_us_x10 > 2200) {
-        decoder->bit_us_x10 = BIT_US_X10_DEFAULT;
-    }
-}
-
-/* Track the bit length from single-bit pulses (the 0xAA preamble is ideal
- * for this).  Pulses that are clearly 2+ bits are ignored. */
-static void track_bit_length(BresserBitDecoder* decoder, uint32_t duration_us) {
-    /* Once the sync word is found the bit rate is known well enough; do not
-     * let payload jitter re-tune it. */
-    if(decoder->collecting) return;
-    if(duration_us < 70 || duration_us > 220) {
-        decoder->alt_count = 0;
-        decoder->alt_sum_us = 0;
-        return;
-    }
-
-    uint32_t estimate_us = decoder->bit_us_x10 / 10;
-    if(duration_us * 4 < estimate_us * 3 || duration_us * 3 > estimate_us * 4) {
-        decoder->alt_count = 0;
-        decoder->alt_sum_us = 0;
-        return;
-    }
-
-    decoder->alt_sum_us += duration_us;
-    if(decoder->alt_count < 255) decoder->alt_count++;
-    decoder->alt_last_us = duration_us;
-
-    if(decoder->alt_count >= 8) {
-        int32_t average_us_x10 = (int32_t)((decoder->alt_sum_us * 10) / decoder->alt_count);
-        if(average_us_x10 >= 800 && average_us_x10 <= 1800) {
-            decoder->bit_us_x10 = average_us_x10;
-        }
-    }
-}
-
-static bool decode_6in1(const uint8_t* msg, BresserReading* out);
-
-static bool push_bit(BresserBitDecoder* decoder, bool bit, uint8_t* packet, bool* inverted) {
-    if(!decoder->collecting) {
-        decoder->shift = (decoder->shift << 1) | (bit ? 1u : 0u);
-        uint32_t pattern = decoder->shift & 0x00ffffffu;
-        if(pattern == BRESSER_SYNC_NORMAL || pattern == BRESSER_SYNC_INVERTED) {
-            decoder->collecting = true;
-            decoder->inverted = (pattern == BRESSER_SYNC_INVERTED);
-            decoder->byte_count = 0;
-            decoder->bit_count = 0;
-            decoder->current_byte = 0;
-        }
-        return false;
-    }
-
-    decoder->current_byte = (uint8_t)((decoder->current_byte << 1) | (bit ? 1u : 0u));
-    decoder->bit_count++;
-    if(decoder->bit_count == 8) {
-        decoder->bytes[decoder->byte_count++] =
-            decoder->inverted ? (uint8_t)~decoder->current_byte : decoder->current_byte;
-        decoder->bit_count = 0;
-        decoder->current_byte = 0;
-
-        /* 6-in-1 messages are fully described by the first 18 bytes; the
-         * sensor stops transmitting after them (or sends a fixed trailer).
-         * Check early so we do not have to wait for trailing zero bytes. */
-        if(decoder->byte_count == 18) {
-            BresserReading probe;
-            if(decode_6in1(decoder->bytes, &probe)) {
-                memset(packet, 0, BRESSER_PACKET_LEN);
-                memcpy(packet, decoder->bytes, 18);
-                *inverted = decoder->inverted;
-                decoder->collecting = false;
-                decoder->byte_count = 0;
-                decoder->shift = 0;
-                return true;
-            }
-        }
-
-        if(decoder->byte_count == BRESSER_PACKET_LEN) {
-            memcpy(packet, decoder->bytes, BRESSER_PACKET_LEN);
-            *inverted = decoder->inverted;
-            decoder->collecting = false;
-            decoder->byte_count = 0;
-            decoder->shift = 0;
-            return true;
-        }
-    }
-    return false;
-}
-
-bool bresser_bit_decoder_feed(
-    BresserBitDecoder* decoder,
-    bool level,
-    uint32_t duration_us,
-    uint8_t packet[BRESSER_PACKET_LEN],
-    bool* inverted) {
-    if(decoder->bit_us_x10 == 0) decoder->bit_us_x10 = BIT_US_X10_DEFAULT;
-
-    if(duration_us >= GAP_US) {
-        /* Idle line / end of burst.  A trailing run of equal bits has no
-         * edges, so complete a partially collected frame using the last
-         * known level (capped to one packet worth of bits). */
-        bool completed = false;
-        if(decoder->collecting) {
-            int32_t pending = ((int32_t)duration_us * 10 + decoder->bit_us_x10 / 2) /
-                              decoder->bit_us_x10;
-            if(pending > (int32_t)MAX_RUN_BITS) pending = MAX_RUN_BITS;
-            for(int32_t i = 0; i < pending && !completed; ++i) {
-                completed = push_bit(decoder, level, packet, inverted);
-            }
-        }
-        decoder->shift = 0;
-        decoder->collecting = false;
-        decoder->byte_count = 0;
-        decoder->bit_count = 0;
-        decoder->current_byte = 0;
-        decoder->alt_count = 0;
-        decoder->alt_sum_us = 0;
-        return completed;
-    }
-
-    track_bit_length(decoder, duration_us);
-
-    /* Quantize each level run independently.  The run is an integer number
-     * of bit periods; carrying a fractional phase across runs would let it
-     * cross a bit boundary and insert/lose a bit in long runs. */
-    int32_t bits = ((int32_t)duration_us * 10 + decoder->bit_us_x10 / 2) /
-                   decoder->bit_us_x10;
-    if(bits <= 0) return false;
-    if(bits > (int32_t)MAX_RUN_BITS) {
-        decoder->shift = 0;
-        decoder->collecting = false;
-        decoder->byte_count = 0;
-        decoder->bit_count = 0;
-        decoder->current_byte = 0;
-        return false;
-    }
-
-    bool completed = false;
-    for(int32_t i = 0; i < bits; ++i) {
-        if(push_bit(decoder, level, packet, inverted)) completed = true;
-    }
-    return completed;
 }
 
 static bool decode_6in1(const uint8_t* msg, BresserReading* out) {
@@ -234,12 +75,16 @@ static bool decode_6in1(const uint8_t* msg, BresserReading* out) {
             out->fields |= BresserFieldHumidity;
         }
 
-        /* UV: inverted BCD, 0xff/0x00 means not available. */
-        bool uv_ok = (((~msg[15]) & 0xff) <= 0x99) &&
-                     ((((~msg[16]) & 0xf0)) <= 0x90);
+        /* UV: inverted BCD.  A sensor without a UV sensor sends 0xff/0xf0,
+         * i.e. all three inverted digits are zero.  Do not report that as a
+         * real 0.0 reading. */
+        uint8_t uv_a = (uint8_t)~msg[15];
+        uint8_t uv_b = (uint8_t)~msg[16];
+        bool uv_absent = (uv_a == 0x00) && ((uv_b & 0xf0) == 0x00);
+        bool uv_ok = !uv_absent && (uv_a <= 0x99) && ((uv_b & 0xf0) <= 0x90);
         if(uv_ok) {
-            int uv_raw = (((~msg[15]) & 0xf0) >> 4) * 100 + ((~msg[15]) & 0x0f) * 10 +
-                         (((~msg[16]) & 0xf0) >> 4);
+            int uv_raw = ((uv_a & 0xf0) >> 4) * 100 + (uv_a & 0x0f) * 10 +
+                         ((uv_b & 0xf0) >> 4);
             out->uv = uv_raw * 0.1f;
             out->fields |= BresserFieldUv;
         }

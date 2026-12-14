@@ -5,7 +5,7 @@ A Flipper Zero app that listens for **Bresser 868.3 MHz weather stations**
 current readings on the Flipper display.
 
 The receiver is the Flipper's internal CC1101. Nothing is transmitted; the app
-is a passive listener and only needs the usual Sub-GHz antenna.
+is a passive listener and uses the Flipper's internal Sub-GHz antenna.
 
 ![Bresser Weather app icon](icon.png)
 
@@ -13,7 +13,7 @@ is a passive listener and only needs the usual Sub-GHz antenna.
 
 * Detects **Bresser 5-in-1** and **6-in-1** weather sensors.
 * Shows temperature, humidity, UV, wind speed/gust/direction, rain counter,
-  battery state, channel, RSSI, sensor ID and frame count.
+  battery state, channel, per-packet RSSI, sensor ID and frame count.
 * Keeps a list of up to 8 sensors; several stations can be received at once.
 * Merges the alternating 6-in-1 temperature/humidity and wind/rain frames into
   one sensor entry.
@@ -67,9 +67,11 @@ starts with `AA AA AA AA AA 2D D4`.
 
 The CC1101 runs as a **packet engine**: 2-FSK, 8.21 kBaud, 270 kHz RX filter,
 16/16-bit sync word `AA 2D`, fixed packet length 27 bytes (`D4` + 26 payload
-bytes), and no hardware CRC. Frames are validated in software (5-in-1: 13-byte
-inverse parity plus popcount; 6-in-1: LFSR-16 digest plus 8-bit add checksum)
-before they are accepted, so noise-triggered packets are discarded.
+bytes), and no hardware CRC. `APPEND_STATUS` is enabled, so the CC1101 appends
+the per-packet RSSI and LQI bytes to the FIFO; the detail page shows that RSSI.
+Frames are validated in software (5-in-1: 13-byte inverse parity plus popcount;
+6-in-1: LFSR-16 digest plus 8-bit add checksum) before they are accepted, so
+noise-triggered packets are discarded.
 
 Register addresses in the radio preset come from the SDK's `cc1101_regs.h`.
 Do not hand-write them: the CC1101 modem block runs `MDMCFG4 (0x10) -> MDMCFG0
@@ -77,7 +79,10 @@ Do not hand-write them: the CC1101 modem block runs `MDMCFG4 (0x10) -> MDMCFG0
 "natural" ascending guess silently programs the wrong registers and the
 receiver never sees a sync word.
 
-Data fields that a sensor does not provide are shown as `--`.
+Data fields that a sensor does not provide are shown as `--`. In particular, a
+sensor without a UV sensor sends `0xff/0xf0`, which decodes to an all-zero
+inverted BCD value; that is treated as "not available" and the detail page
+shows `UV --` instead of a fake `0.0`.
 
 ## Notes and limitations
 
@@ -96,8 +101,12 @@ Data fields that a sensor does not provide are shown as `--`.
 * The 7-in-1 protocol (weather station 7003300, air quality/CO2 sensors) is not
   decoded; those sensors are ignored. The 6-in-1 decoder does cover the
   6-in-1-compatible indoor, pool, soil and thermo/hygro sensors.
-* Range depends on the antenna and the sensor. Typical indoor reception with
-  the stock antenna is several metres; outdoors/line of sight is much better.
+* Range depends on the antenna and the sensor. The Flipper uses its internal
+  Sub-GHz antenna (there is no external connector on a stock unit), so its
+  range is much shorter than a receiver with an external 868 MHz antenna.
+  Typical indoor reception is several metres; outdoors/line of sight is much
+  better. The RSSI shown on the "Listening..." screen is the ambient noise
+  floor; the RSSI on the detail page is the actual received packet strength.
 * The app keeps the CC1101 in receive mode, so it is intended for short
   scanning sessions rather than all-day battery operation.
 
@@ -106,8 +115,8 @@ Data fields that a sensor does not provide are shown as `--`.
 ```text
 bresser-flipper/
 ├── application.fam       # Flipper app manifest
-├── bresser_weather.c     # UI, sensor store, radio setup
-├── bresser_protocol.c    # bit clock recovery + 5-in-1/6-in-1 decoding
+├── bresser_weather.c     # UI, sensor store, radio setup (CC1101 packet mode)
+├── bresser_protocol.c    # 5-in-1 / 6-in-1 frame decoding
 ├── bresser_protocol.h
 ├── tests/test_protocol.c # host-side decoder tests with real frames
 ├── icon.png
@@ -117,8 +126,8 @@ bresser-flipper/
 ### Tests
 
 The protocol decoder has no Flipper dependencies and is tested on a PC with
-known-good frames and synthetic bit streams (normal/inverted polarity,
-122/124 µs bit times and jitter):
+known-good captured frames, corrupted-frame rejection, and a generated UV
+frame:
 
 ```bash
 gcc -std=c11 -Wall -Wextra -Werror -O1 \
@@ -132,4 +141,4 @@ gcc -std=c11 -Wall -Wextra -Werror -O1 \
   [BresserWeatherSensorReceiver](https://github.com/matthias-bs/BresserWeatherSensorReceiver)
   (MIT) and [rtl_433](https://github.com/merbanan/rtl_433) (`bresser_5in1.c`,
   `bresser_6in1.c`).
-* Flipper Sub-GHz HAL / CC1101 async capture.
+* Flipper Sub-GHz HAL / CC1101 packet mode.
