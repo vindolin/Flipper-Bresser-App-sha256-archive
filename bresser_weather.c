@@ -262,7 +262,7 @@ static void draw_main(Canvas* canvas, void* context) {
         snprintf(status, sizeof(status), "%u found", count);
     }
     canvas_draw_str_aligned(canvas, 126, 9, AlignRight, AlignBottom, status);
-    canvas_draw_line(canvas, 0, 12, 127, 12);
+    canvas_draw_line(canvas, 0, 11, 127, 11);
 
     if(count == 0) {
         canvas_set_font(canvas, FontPrimary);
@@ -276,9 +276,9 @@ static void draw_main(Canvas* canvas, void* context) {
                 "868.300 MHz   %ld dBm",
                 (long)app->last_rssi_dbm);
             canvas_draw_str_aligned(
-                canvas, 64, 36, AlignCenter, AlignBottom, rssi_line);
+                canvas, 64, 35, AlignCenter, AlignBottom, rssi_line);
             canvas_draw_str_aligned(
-                canvas, 64, 48, AlignCenter, AlignBottom, "Bresser 5-in-1 / 6-in-1");
+                canvas, 64, 46, AlignCenter, AlignBottom, "Bresser 5-in-1 / 6-in-1");
         } else {
             canvas_draw_str_aligned(
                 canvas, 64, 36, AlignCenter, AlignBottom, "Radio init failed");
@@ -290,12 +290,12 @@ static void draw_main(Canvas* canvas, void* context) {
             uint8_t index = first + row;
             if(index >= count) break;
             if(!app->sensors[index].used) continue;
-            draw_sensor_row(canvas, &app->sensors[index], 21 + row * 10, index == selected);
+            draw_sensor_row(canvas, &app->sensors[index], 20 + row * 10, index == selected);
         }
     }
 
     canvas_set_color(canvas, ColorBlack);
-    canvas_draw_line(canvas, 0, 53, 127, 53);
+    canvas_draw_line(canvas, 0, 52, 127, 52);
     canvas_set_font(canvas, FontSecondary);
     if(count == 0) {
         canvas_draw_str(canvas, 2, 61, "Waiting for a sensor...");
