@@ -267,7 +267,7 @@ static void draw_main(Canvas* canvas, void* context) {
     if(count == 0) {
         canvas_set_font(canvas, FontPrimary);
         if(radio_ok) {
-            canvas_draw_str_aligned(canvas, 64, 31, AlignCenter, AlignBottom, "Listening...");
+            canvas_draw_str_aligned(canvas, 64, 28, AlignCenter, AlignBottom, "Listening...");
             canvas_set_font(canvas, FontSecondary);
             char rssi_line[32];
             snprintf(
@@ -276,12 +276,12 @@ static void draw_main(Canvas* canvas, void* context) {
                 "868.300 MHz   %ld dBm",
                 (long)app->last_rssi_dbm);
             canvas_draw_str_aligned(
-                canvas, 64, 43, AlignCenter, AlignBottom, rssi_line);
+                canvas, 64, 40, AlignCenter, AlignBottom, rssi_line);
             canvas_draw_str_aligned(
-                canvas, 64, 54, AlignCenter, AlignBottom, "Bresser 5-in-1 / 6-in-1");
+                canvas, 64, 52, AlignCenter, AlignBottom, "Bresser 5-in-1 / 6-in-1");
         } else {
             canvas_draw_str_aligned(
-                canvas, 64, 33, AlignCenter, AlignBottom, "Radio init failed");
+                canvas, 64, 36, AlignCenter, AlignBottom, "Radio init failed");
         }
     } else {
         uint8_t first = 0;
