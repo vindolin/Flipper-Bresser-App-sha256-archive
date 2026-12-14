@@ -75,13 +75,15 @@ static bool decode_6in1(const uint8_t* msg, BresserReading* out) {
             out->fields |= BresserFieldHumidity;
         }
 
-        /* UV: inverted BCD.  A sensor without a UV sensor sends 0xff/0xf0,
-         * i.e. all three inverted digits are zero.  Do not report that as a
-         * real 0.0 reading. */
+        /* UV: inverted BCD.  Sensors without a UV sensor send either 0xff/0xf0
+         * (all-zero inverted BCD) or 0xbb/0xb0 (newer hardware revisions, which
+         * otherwise decodes as 44.4).  Do not report either as a real reading. */
         uint8_t uv_a = (uint8_t)~msg[15];
         uint8_t uv_b = (uint8_t)~msg[16];
-        bool uv_absent = (uv_a == 0x00) && ((uv_b & 0xf0) == 0x00);
-        bool uv_ok = !uv_absent && (uv_a <= 0x99) && ((uv_b & 0xf0) <= 0x90);
+        bool uv_absent =
+            ((uv_a == 0x00) && ((uv_b & 0xf0) == 0x00)) ||
+            ((uv_a == 0x44) && ((uv_b & 0xf0) == 0x40));
+        bool uv_ok = !uv_absent && bcd_nibbles_valid(uv_a, 2) && ((uv_b & 0xf0) <= 0x90);
         if(uv_ok) {
             int uv_raw = ((uv_a & 0xf0) >> 4) * 100 + (uv_a & 0x0f) * 10 +
                          ((uv_b & 0xf0) >> 4);

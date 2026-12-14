@@ -82,6 +82,24 @@ int main(void) {
     assert(reading.uv > 1.19f && reading.uv < 1.21f);
     printf("uv frame: UV=%.1f fields=0x%02x\n", (double)reading.uv, reading.fields);
 
+    /* Newer UV-less stations send 0xBB/0xB0 (~0x44/~0x4x -> bogus 44.4). */
+    memcpy(uv_frame, frame_6in1, sizeof(uv_frame));
+    uv_frame[15] = 0xBB;
+    uv_frame[16] = 0xB0;
+    build_frame_from_body(uv_frame);
+    proto = bresser_decode_packet(uv_frame, &reading);
+    assert(proto == BresserProtocol6in1);
+    assert(!(reading.fields & BresserFieldUv));
+
+    /* Invalid low BCD nibble in UV (0x70 -> ~0x8F) must be rejected. */
+    memcpy(uv_frame, frame_6in1, sizeof(uv_frame));
+    uv_frame[15] = 0x70;
+    uv_frame[16] = 0xF0;
+    build_frame_from_body(uv_frame);
+    proto = bresser_decode_packet(uv_frame, &reading);
+    assert(proto == BresserProtocol6in1);
+    assert(!(reading.fields & BresserFieldUv));
+
     /* Known 5-in-1 professional rain gauge frame. */
     proto = bresser_decode_packet(frame_5in1, &reading);
     printf(

@@ -343,17 +343,18 @@ static void draw_detail(Canvas* canvas, void* context) {
     }
     canvas_draw_str(canvas, 2, 10, header);
 
-    char right[20];
-    char age[8];
+    char age[12];
     format_age(furi_get_tick() - sensor.last_seen, age, sizeof(age));
-    snprintf(
-        right,
-        sizeof(right),
-        "%s  %s",
-        bresser_protocol_name(sensor.protocol),
-        age);
     canvas_set_font(canvas, FontSecondary);
-    canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, right);
+    uint16_t age_width = canvas_string_width(canvas, "88s");
+    canvas_draw_str_aligned(
+        canvas,
+        126 - age_width - 4,
+        10,
+        AlignRight,
+        AlignBottom,
+        bresser_protocol_name(sensor.protocol));
+    canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, age);
     canvas_draw_line(canvas, 0, 13, 127, 13);
 
     char temp[8];
@@ -377,19 +378,31 @@ static void draw_detail(Canvas* canvas, void* context) {
     }
     canvas_draw_str(canvas, 2, 22, line);
 
-    /* Wind */
+    /* Wind: fixed 2-integer-digit right-aligned columns + right-aligned direction */
     if(sensor.fields & BresserFieldWind) {
-        snprintf(
-            line,
-            sizeof(line),
-            "W %.1f/%.1f  Dir %3.0f",
-            (double)sensor.wind_avg_ms,
-            (double)sensor.wind_gust_ms,
-            (double)sensor.wind_dir_deg);
+        char val[12];
+        uint16_t w_prefix = canvas_string_width(canvas, "W");
+        uint16_t w_speed = canvas_string_width(canvas, "88.8");
+        uint16_t w_slash = canvas_string_width(canvas, "/");
+        uint16_t w_dir = canvas_string_width(canvas, "888");
+
+        int32_t avg_right = 2 + w_prefix + 2 + w_speed;
+        int32_t slash_x = avg_right + 1;
+        int32_t gust_right = slash_x + w_slash + 1 + w_speed;
+
+        canvas_draw_str(canvas, 2, 32, "W");
+        snprintf(val, sizeof(val), "%.1f", (double)sensor.wind_avg_ms);
+        canvas_draw_str_aligned(canvas, avg_right, 32, AlignRight, AlignBottom, val);
+        canvas_draw_str(canvas, slash_x, 32, "/");
+        snprintf(val, sizeof(val), "%.1f", (double)sensor.wind_gust_ms);
+        canvas_draw_str_aligned(canvas, gust_right, 32, AlignRight, AlignBottom, val);
+
+        canvas_draw_str_aligned(canvas, 126 - w_dir - 3, 32, AlignRight, AlignBottom, "Dir");
+        snprintf(val, sizeof(val), "%.0f", (double)sensor.wind_dir_deg);
+        canvas_draw_str_aligned(canvas, 126, 32, AlignRight, AlignBottom, val);
     } else {
-        snprintf(line, sizeof(line), "Wind --");
+        canvas_draw_str(canvas, 2, 32, "Wind --");
     }
-    canvas_draw_str(canvas, 2, 32, line);
 
     /* Rain / UV (if not already on line 1) */
     if(sensor.fields & BresserFieldRain) {
