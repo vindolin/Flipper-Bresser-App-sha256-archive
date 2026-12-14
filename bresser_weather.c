@@ -389,18 +389,19 @@ static void draw_detail(Canvas* canvas, void* context) {
     }
     canvas_draw_str(canvas, val_x, 22, line);
 
-    /* Wind: left-aligned avg-gust + right-aligned direction */
+    /* Wind: left-aligned avg-gust (km/h) + right-aligned direction */
     canvas_draw_str(canvas, 2, 32, "Wind:");
     if(sensor.fields & BresserFieldWind) {
-        char val[16];
+        char val[24];
+        float avg_kmh = sensor.wind_avg_ms * 3.6f;
+        float gust_kmh = sensor.wind_gust_ms * 3.6f;
         uint16_t w_dir = canvas_string_width(canvas, "888");
+        int32_t dir_x = 126 - w_dir - 3 - canvas_string_width(canvas, "Dir");
 
-        snprintf(
-            val,
-            sizeof(val),
-            "%.1f-%.1f",
-            (double)sensor.wind_avg_ms,
-            (double)sensor.wind_gust_ms);
+        snprintf(val, sizeof(val), "%.1f-%.1fkm/h", (double)avg_kmh, (double)gust_kmh);
+        if(val_x + (int32_t)canvas_string_width(canvas, val) + 2 > dir_x) {
+            snprintf(val, sizeof(val), "%.0f-%.0fkm/h", (double)avg_kmh, (double)gust_kmh);
+        }
         canvas_draw_str(canvas, val_x, 32, val);
 
         canvas_draw_str_aligned(canvas, 126 - w_dir - 3, 32, AlignRight, AlignBottom, "Dir");
