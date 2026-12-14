@@ -361,56 +361,63 @@ static void draw_detail(Canvas* canvas, void* context) {
     char hum[8];
     format_temp(&sensor, temp, sizeof(temp));
     format_humidity(&sensor, hum, sizeof(hum));
+    const char* temp_trim = temp;
+    while(*temp_trim == ' ') temp_trim++;
+
+    static const char* const labels[] = {"Temp:", "Wind:", "Rain:", "Batt:"};
+    uint16_t label_w = 0;
+    for(size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i) {
+        uint16_t w = canvas_string_width(canvas, labels[i]);
+        if(w > label_w) label_w = w;
+    }
+    int32_t val_x = 2 + label_w + 4;
 
     char line[32];
 
     /* Temperature / humidity / UV (UV may be absent) */
+    canvas_draw_str(canvas, 2, 22, "Temp:");
     if(sensor.fields & BresserFieldUv) {
         snprintf(
             line,
             sizeof(line),
-            "T %s  %s UV %.1f",
-            temp,
+            "%s  %s UV %.1f",
+            temp_trim,
             hum,
             (double)sensor.uv);
     } else {
-        snprintf(line, sizeof(line), "T %s  %s", temp, hum);
+        snprintf(line, sizeof(line), "%s  %s", temp_trim, hum);
     }
-    canvas_draw_str(canvas, 2, 22, line);
+    canvas_draw_str(canvas, val_x, 22, line);
 
-    /* Wind: fixed 2-integer-digit right-aligned columns + right-aligned direction */
+    /* Wind: left-aligned avg-gust + right-aligned direction */
+    canvas_draw_str(canvas, 2, 32, "Wind:");
     if(sensor.fields & BresserFieldWind) {
-        char val[12];
-        uint16_t w_prefix = canvas_string_width(canvas, "W");
-        uint16_t w_speed = canvas_string_width(canvas, "88.8");
-        uint16_t w_slash = canvas_string_width(canvas, "/");
+        char val[16];
         uint16_t w_dir = canvas_string_width(canvas, "888");
 
-        int32_t avg_right = 2 + w_prefix + 2 + w_speed;
-        int32_t slash_x = avg_right + 1;
-        int32_t gust_right = slash_x + w_slash + 1 + w_speed;
-
-        canvas_draw_str(canvas, 2, 32, "W");
-        snprintf(val, sizeof(val), "%.1f", (double)sensor.wind_avg_ms);
-        canvas_draw_str_aligned(canvas, avg_right, 32, AlignRight, AlignBottom, val);
-        canvas_draw_str(canvas, slash_x, 32, "/");
-        snprintf(val, sizeof(val), "%.1f", (double)sensor.wind_gust_ms);
-        canvas_draw_str_aligned(canvas, gust_right, 32, AlignRight, AlignBottom, val);
+        snprintf(
+            val,
+            sizeof(val),
+            "%.1f-%.1f",
+            (double)sensor.wind_avg_ms,
+            (double)sensor.wind_gust_ms);
+        canvas_draw_str(canvas, val_x, 32, val);
 
         canvas_draw_str_aligned(canvas, 126 - w_dir - 3, 32, AlignRight, AlignBottom, "Dir");
         snprintf(val, sizeof(val), "%.0f", (double)sensor.wind_dir_deg);
         canvas_draw_str_aligned(canvas, 126, 32, AlignRight, AlignBottom, val);
     } else {
-        canvas_draw_str(canvas, 2, 32, "Wind --");
+        canvas_draw_str(canvas, val_x, 32, "--");
     }
 
-    /* Rain / UV (if not already on line 1) */
+    /* Rain */
+    canvas_draw_str(canvas, 2, 42, "Rain:");
     if(sensor.fields & BresserFieldRain) {
-        snprintf(line, sizeof(line), "Rain %.1fmm", (double)sensor.rain_mm);
+        snprintf(line, sizeof(line), "%.1fmm", (double)sensor.rain_mm);
     } else {
-        snprintf(line, sizeof(line), "Rain --");
+        snprintf(line, sizeof(line), "--");
     }
-    canvas_draw_str(canvas, 2, 42, line);
+    canvas_draw_str(canvas, val_x, 42, line);
 
     /* Battery / RSSI / channel */
     char batt[8];
@@ -421,18 +428,19 @@ static void draw_detail(Canvas* canvas, void* context) {
     } else {
         snprintf(channel, sizeof(channel), "ch-");
     }
+    canvas_draw_str(canvas, 2, 52, "Batt:");
     if(sensor.rssi > -200.0f && sensor.rssi < 0.0f) {
         snprintf(
             line,
             sizeof(line),
-            "Batt %s  %.0fdBm  %s",
+            "%s  %.0fdBm  %s",
             batt,
             (double)sensor.rssi,
             channel);
     } else {
-        snprintf(line, sizeof(line), "Batt %s  --dBm  %s", batt, channel);
+        snprintf(line, sizeof(line), "%s  --dBm  %s", batt, channel);
     }
-    canvas_draw_str(canvas, 2, 52, line);
+    canvas_draw_str(canvas, val_x, 52, line);
 
     /* Type / frame count */
     snprintf(
