@@ -81,8 +81,8 @@ receiver never sees a sync word.
 
 Data fields that a sensor does not provide are shown as `--`. In particular, a
 sensor without a UV sensor sends `0xff/0xf0`, which decodes to an all-zero
-inverted BCD value; that is treated as "not available" and the detail page
-shows `UV --` instead of a fake `0.0`.
+inverted BCD value; that is treated as "not available" and the UV text is
+omitted instead of showing a fake `0.0`.
 
 ## Notes and limitations
 

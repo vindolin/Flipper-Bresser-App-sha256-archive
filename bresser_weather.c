@@ -267,7 +267,7 @@ static void draw_main(Canvas* canvas, void* context) {
     if(count == 0) {
         canvas_set_font(canvas, FontPrimary);
         if(radio_ok) {
-            canvas_draw_str_aligned(canvas, 64, 28, AlignCenter, AlignBottom, "Listening...");
+            canvas_draw_str_aligned(canvas, 64, 24, AlignCenter, AlignBottom, "Listening...");
             canvas_set_font(canvas, FontSecondary);
             char rssi_line[32];
             snprintf(
@@ -276,9 +276,9 @@ static void draw_main(Canvas* canvas, void* context) {
                 "868.300 MHz   %ld dBm",
                 (long)app->last_rssi_dbm);
             canvas_draw_str_aligned(
-                canvas, 64, 40, AlignCenter, AlignBottom, rssi_line);
+                canvas, 64, 36, AlignCenter, AlignBottom, rssi_line);
             canvas_draw_str_aligned(
-                canvas, 64, 52, AlignCenter, AlignBottom, "Bresser 5-in-1 / 6-in-1");
+                canvas, 64, 48, AlignCenter, AlignBottom, "Bresser 5-in-1 / 6-in-1");
         } else {
             canvas_draw_str_aligned(
                 canvas, 64, 36, AlignCenter, AlignBottom, "Radio init failed");
@@ -373,7 +373,7 @@ static void draw_detail(Canvas* canvas, void* context) {
             hum,
             (double)sensor.uv);
     } else {
-        snprintf(line, sizeof(line), "T %s  %s UV --", temp, hum);
+        snprintf(line, sizeof(line), "T %s  %s", temp, hum);
     }
     canvas_draw_str(canvas, 2, 22, line);
 
