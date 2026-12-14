@@ -221,7 +221,7 @@ static void draw_sensor_row(Canvas* canvas, const Sensor* sensor, uint8_t y, boo
 
     if(selected) {
         canvas_set_color(canvas, ColorBlack);
-        canvas_draw_rbox(canvas, 0, y - 8, 128, 10, 2);
+        canvas_draw_rbox(canvas, 0, y - 7, 128, 9, 2);
         canvas_set_color(canvas, ColorWhite);
     }
 
@@ -252,7 +252,7 @@ static void draw_main(Canvas* canvas, void* context) {
     canvas_clear(canvas);
     canvas_set_color(canvas, ColorBlack);
     canvas_set_font(canvas, FontPrimary);
-    canvas_draw_str(canvas, 2, 10, "Bresser 868.3");
+    canvas_draw_str(canvas, 2, 9, "Bresser 868.3");
 
     canvas_set_font(canvas, FontSecondary);
     char status[12];
@@ -261,8 +261,8 @@ static void draw_main(Canvas* canvas, void* context) {
     } else {
         snprintf(status, sizeof(status), "%u found", count);
     }
-    canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, status);
-    canvas_draw_line(canvas, 0, 13, 127, 13);
+    canvas_draw_str_aligned(canvas, 126, 9, AlignRight, AlignBottom, status);
+    canvas_draw_line(canvas, 0, 12, 127, 12);
 
     if(count == 0) {
         canvas_set_font(canvas, FontPrimary);
@@ -290,15 +290,15 @@ static void draw_main(Canvas* canvas, void* context) {
             uint8_t index = first + row;
             if(index >= count) break;
             if(!app->sensors[index].used) continue;
-            draw_sensor_row(canvas, &app->sensors[index], 22 + row * 10, index == selected);
+            draw_sensor_row(canvas, &app->sensors[index], 21 + row * 10, index == selected);
         }
     }
 
     canvas_set_color(canvas, ColorBlack);
-    canvas_draw_line(canvas, 0, 54, 127, 54);
+    canvas_draw_line(canvas, 0, 53, 127, 53);
     canvas_set_font(canvas, FontSecondary);
     if(count == 0) {
-        canvas_draw_str(canvas, 2, 63, "Waiting for a sensor...");
+        canvas_draw_str(canvas, 2, 61, "Waiting for a sensor...");
     } else {
         char footer[32];
         snprintf(
@@ -307,10 +307,95 @@ static void draw_main(Canvas* canvas, void* context) {
             "%u sensors  %lu frames",
             count,
             (unsigned long)frames);
-        canvas_draw_str(canvas, 2, 63, footer);
+        canvas_draw_str(canvas, 2, 61, footer);
     }
 
     furi_mutex_release(app->mutex);
+}
+
+static int32_t sin_deg_q8(int32_t deg) {
+    static const uint8_t qsin[91] = {
+          0,   4,   9,  13,  18,  22,  27,  31,  35,  40,  44,  49,  53,
+         57,  62,  66,  70,  75,  79,  83,  87,  91,  96, 100, 104, 108,
+        112, 116, 120, 124, 127, 131, 135, 139, 143, 146, 150, 153, 157,
+        160, 164, 167, 171, 174, 177, 180, 183, 186, 190, 192, 195, 198,
+        201, 204, 206, 209, 211, 214, 216, 219, 221, 223, 225, 227, 229,
+        231, 233, 235, 236, 238, 240, 241, 243, 244, 245, 246, 247, 248,
+        249, 250, 251, 252, 253, 253, 254, 254, 254, 255, 255, 255, 255,
+    };
+    deg %= 360;
+    if(deg < 0) deg += 360;
+    if(deg <= 90) return qsin[deg];
+    if(deg <= 180) return qsin[180 - deg];
+    if(deg <= 270) return -(int32_t)qsin[deg - 180];
+    return -(int32_t)qsin[360 - deg];
+}
+
+static int32_t cos_deg_q8(int32_t deg) {
+    return sin_deg_q8(deg + 90);
+}
+
+static int32_t round_q8(int32_t val) {
+    return (val + (val >= 0 ? 127 : -127)) / 255;
+}
+
+/* Tom Thumb 4x6 (CC0 / U8g2) for compact labels. */
+static const uint8_t u8g2_font_tom_thumb_4x6_tr[711] = 
+  "_\0\2\2\2\3\3\4\4\3\6\0\377\5\377\5\0\0\343\1\315\2\252 \5\340\315\0!\6\265\310"
+  "\254\0\42\6\213\313$\25#\10\227\310\244\241\206\12$\10\227\310\215\70b\2%\10\227\310d\324F\1"
+  "&\10\227\310(\65R\22'\5\251\313\10(\6\266\310\251\62)\10\226\310\304\224\24\0*\6\217\312\244"
+  "\16+\7\217\311\245\225\0,\6\212\310)\0-\5\207\312\14.\5\245\310\4/\7\227\310Ve\4\60"
+  "\7\227\310-k\1\61\6\226\310\255\6\62\7\227\310\350T\16\63\10\227\310\350\224\27\0\64\10\227\310$"
+  "\65b\1\65\10\227\310\214\250\27\0\66\10\227\310\315\221F\0\67\10\227\310\314TF\0\70\10\227\310\214"
+  "\64\324\10\71\10\227\310\214\64\342\2:\6\255\311\244\0;\6\222\310e\5<\7\227\310\246\272\0=\6"
+  "\217\311\354\1>\7\227\310\344\252\4\77\10\227\310\314\224a\2@\7\227\310UC\13A\10\227\310UC"
+  "\251\0B\10\227\310\250\264\322\2C\6\227\310\315ZD\10\227\310\250d-\0E\10\227\310\214\70\342\0"
+  "F\10\227\310\214\70b\4G\10\227\310\315\221\222\0H\10\227\310$\65\224\12I\7\227\310\254X\15J"
+  "\7\227\310\226\252\2K\10\227\310$\265\222\12L\7\227\310\304\346\0M\10\227\310\244\61\224\12N\10\227"
+  "\310\244q\250\0O\7\227\310UV\5P\10\227\310\250\264b\4Q\10\227\310Uj$\1R\10\227\310"
+  "\250\64V\1S\7\227\310\355\274\0T\7\227\310\254\330\2U\7\227\310$W\22V\10\227\310$\253L"
+  "\0W\10\227\310$\65\206\12X\10\227\310$\325R\1Y\10\227\310$UV\0Z\7\227\310\314T\16"
+  "[\7\227\310\214X\16\134\6\217\311\344\2]\7\227\310\314r\4^\5\213\313\65_\5\207\310\14`\6"
+  "\212\313\304\0a\7\223\310\310\65\2b\10\227\310D\225\324\2c\6\223\310\315,d\10\227\310\246\245\222"
+  "\0e\6\223\310\235\2f\10\227\310\246\264b\2g\10\227\307\35\61%\0h\10\227\310D\225\254\0i"
+  "\6\265\310\244\1j\10\233\307f\30U\5k\10\227\310\304\264T\1l\7\227\310\310\326\0m\7\223\310"
+  "<R\0n\7\223\310\250d\5o\7\223\310U\252\2p\10\227\307\250\244V\4q\10\227\307-\225d"
+  "\0r\6\223\310\315\22s\10\223\310\215\70\22\0t\10\227\310\245\25\243\0u\7\223\310$+\11v\10"
+  "\223\310$\65R\2w\7\223\310\244q\4x\7\223\310\244\62\25y\11\227\307$\225dJ\0z\7\223"
+  "\310\254\221\6{\7\227\310\251:\12|\6\265\310(\1}\10\227\310\310\234\222\2~\6\213\313\215\4\0"
+  "\0\0\4\377\377\0";
+
+static const char* wind_dir_cardinal(float deg) {
+    static const char* const dirs[16] = {
+        "N",   "NNE", "NE",  "ENE", "E",   "ESE", "SE",  "SSE",
+        "S",   "SSW", "SW",  "WSW", "W",   "WNW", "NW",  "NNW",
+    };
+    int32_t d = ((int32_t)(deg + 0.5f)) % 360;
+    if(d < 0) d += 360;
+    return dirs[((d * 2 + 22) / 45) % 16];
+}
+
+static void draw_wind_rose(Canvas* canvas, int32_t cx, int32_t cy, int32_t r, int32_t deg) {
+    canvas_draw_circle(canvas, cx, cy, r);
+
+    int32_t s = sin_deg_q8(deg);
+    int32_t c = cos_deg_q8(deg);
+
+    int32_t tip_r = r - 3;
+    int32_t tail_r = r - 4;
+    int32_t tx = cx + round_q8(s * tip_r);
+    int32_t ty = cy - round_q8(c * tip_r);
+    int32_t bx = cx - round_q8(s * tail_r);
+    int32_t by = cy + round_q8(c * tail_r);
+
+    canvas_draw_line(canvas, bx, by, tx, ty);
+
+    for(int32_t side = -1; side <= 1; side += 2) {
+        int32_t bdeg = deg + 180 + side * 35;
+        int32_t hx = tx + round_q8(sin_deg_q8(bdeg) * 4);
+        int32_t hy = ty - round_q8(cos_deg_q8(bdeg) * 4);
+        canvas_draw_line(canvas, tx, ty, hx, hy);
+    }
 }
 
 static void draw_detail(Canvas* canvas, void* context) {
@@ -389,24 +474,33 @@ static void draw_detail(Canvas* canvas, void* context) {
     }
     canvas_draw_str(canvas, val_x, 22, line);
 
-    /* Wind: left-aligned avg-gust (km/h) + right-aligned direction */
+    /* Wind: left-aligned avg-gust (km/h) + right-side wind rose over degrees */
     canvas_draw_str(canvas, 2, 32, "Wind:");
     if(sensor.fields & BresserFieldWind) {
         char val[24];
         float avg_kmh = sensor.wind_avg_ms * 3.6f;
         float gust_kmh = sensor.wind_gust_ms * 3.6f;
-        uint16_t w_dir = canvas_string_width(canvas, "888");
-        int32_t dir_x = 126 - w_dir - 3 - canvas_string_width(canvas, "Dir");
+        const int32_t rose_cx = 113;
+        const int32_t rose_cy = 26;
+        const int32_t rose_r = 9;
+        const int32_t rose_left = rose_cx - rose_r;
 
         snprintf(val, sizeof(val), "%.1f-%.1fkm/h", (double)avg_kmh, (double)gust_kmh);
-        if(val_x + (int32_t)canvas_string_width(canvas, val) + 2 > dir_x) {
+        if(val_x + (int32_t)canvas_string_width(canvas, val) + 3 > rose_left) {
             snprintf(val, sizeof(val), "%.0f-%.0fkm/h", (double)avg_kmh, (double)gust_kmh);
         }
         canvas_draw_str(canvas, val_x, 32, val);
 
-        canvas_draw_str_aligned(canvas, 126 - w_dir - 3, 32, AlignRight, AlignBottom, "Dir");
-        snprintf(val, sizeof(val), "%.0f", (double)sensor.wind_dir_deg);
-        canvas_draw_str_aligned(canvas, 126, 32, AlignRight, AlignBottom, val);
+        draw_wind_rose(canvas, rose_cx, rose_cy, rose_r, (int32_t)(sensor.wind_dir_deg + 0.5f));
+        snprintf(
+            val,
+            sizeof(val),
+            "%s %.0f",
+            wind_dir_cardinal(sensor.wind_dir_deg),
+            (double)sensor.wind_dir_deg);
+        canvas_set_custom_u8g2_font(canvas, u8g2_font_tom_thumb_4x6_tr);
+        canvas_draw_str_aligned(canvas, rose_cx, 42, AlignCenter, AlignBottom, val);
+        canvas_set_font(canvas, FontSecondary);
     } else {
         canvas_draw_str(canvas, val_x, 32, "--");
     }
@@ -450,7 +544,7 @@ static void draw_detail(Canvas* canvas, void* context) {
         "%s  #%lu",
         sensor_type_short(sensor.protocol, sensor.sensor_type),
         (unsigned long)sensor.frames);
-    canvas_draw_str(canvas, 2, 62, line);
+    canvas_draw_str(canvas, 2, 61, line);
 }
 
 static uint8_t find_sensor(App* app, BresserProtocol protocol, uint32_t id) {
