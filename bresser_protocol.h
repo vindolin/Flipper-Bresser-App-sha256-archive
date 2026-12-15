@@ -50,7 +50,8 @@ typedef struct {
 } BresserReading;
 
 /* Decode a 26-byte packet. Returns protocol on success, None on failure. */
-BresserProtocol bresser_decode_packet(const uint8_t packet[BRESSER_PACKET_LEN], BresserReading* out);
+BresserProtocol
+    bresser_decode_packet(const uint8_t packet[BRESSER_PACKET_LEN], BresserReading* out);
 
 const char* bresser_protocol_name(BresserProtocol protocol);
 const char* bresser_sensor_type_name(BresserProtocol protocol, uint8_t sensor_type);

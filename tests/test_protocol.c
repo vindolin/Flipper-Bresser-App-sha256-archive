@@ -31,9 +31,11 @@ static void build_frame_from_body(uint8_t msg[BRESSER_PACKET_LEN]) {
     msg[0] = (uint8_t)(digest >> 8);
     msg[1] = (uint8_t)(digest & 0xff);
     unsigned sum = 0;
-    for(int i = 2; i <= 16; ++i) sum += msg[i];
+    for(int i = 2; i <= 16; ++i)
+        sum += msg[i];
     msg[17] = (uint8_t)(0xff - (sum & 0xff));
-    for(int i = 18; i < BRESSER_PACKET_LEN; ++i) msg[i] = 0;
+    for(int i = 18; i < BRESSER_PACKET_LEN; ++i)
+        msg[i] = 0;
 }
 
 int main(void) {

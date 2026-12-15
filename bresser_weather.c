@@ -20,7 +20,7 @@
 #define TAG "BresserWeather"
 
 #define SENSOR_MAX 8
-#define STALE_MS (10 * 60 * 1000)
+#define STALE_MS   (10 * 60 * 1000)
 #define REFRESH_MS 500
 
 #define BRESSER_FREQUENCY 868300000u
@@ -111,34 +111,63 @@ typedef struct {
  * MDMCFG4 -> MDMCFG0 (descending) and FOCCFG/AGCCTRL sit at 0x19..0x1D.
  */
 static const uint8_t bresser_radio_preset[] = {
-    CC1101_IOCFG0, 0x06, // GDO0: assert on sync word, deassert at packet end
-    CC1101_FIFOTHR, 0x47, // RX FIFO threshold 32 bytes
-    CC1101_SYNC1, 0xAA, // sync word high byte
-    CC1101_SYNC0, 0x2D, // sync word low byte
-    CC1101_PKTLEN, 0x1B, // 27 bytes = 0xD4 + 26 byte payload (fixed length)
-    CC1101_PKTCTRL1, 0x04, // append RSSI + LQI status bytes to the RX FIFO
-    CC1101_PKTCTRL0, 0x00, // fixed length, FIFO mode, no CRC, no whitening
-    CC1101_FSCTRL1, 0x06, // IF = 26 MHz / 2^10 * 6 = 152.3 kHz
-    CC1101_MDMCFG4, 0x68, // DRATE_E = 8; RX filter BW 270 kHz (CHANBW_E=1,M=2)
-    CC1101_MDMCFG3, 0x4B, // DRATE_M = 75 -> 8.21 kBaud
-    CC1101_MDMCFG2, 0x02, // 2-FSK, data filter on, 16/16 bit sync word
-    CC1101_MDMCFG1, 0x22, // 4 byte preamble, CHANSPC_E = 2
-    CC1101_MDMCFG0, 0x00, // channel spacing (CHANNR = 0, unused)
-    CC1101_DEVIATN, 0x51, // deviation 57.1 kHz
-    CC1101_MCSM1, 0x0C, // RXOFF_MODE = stay in RX, TXOFF_MODE = IDLE
-    CC1101_MCSM0, 0x18, // autocalibrate on IDLE->RX/TX, PO_TIMEOUT 64
-    CC1101_FOCCFG, 0x16, // frequency offset compensation, limit BW/4
-    CC1101_AGCCTRL2, 0x07, // max LNA/LNA2 gain, MAGN_TARGET 42 dB
-    CC1101_AGCCTRL1, 0x00, // LNA2 gain reduced first, no relative CS offset
-    CC1101_AGCCTRL0, 0x91, // medium hysteresis, 16 sample AGC filter
-    CC1101_WORCTRL, 0xFB, // WOR unused
-    CC1101_FREND1, 0x56, // front end RX current settings
-    CC1101_FREND0, 0x10, // front end TX / PATABLE index
-    0x00, 0x00, // end of register list
-    0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // PATABLE (12 dBm entry)
+    CC1101_IOCFG0,
+    0x06, // GDO0: assert on sync word, deassert at packet end
+    CC1101_FIFOTHR,
+    0x47, // RX FIFO threshold 32 bytes
+    CC1101_SYNC1,
+    0xAA, // sync word high byte
+    CC1101_SYNC0,
+    0x2D, // sync word low byte
+    CC1101_PKTLEN,
+    0x1B, // 27 bytes = 0xD4 + 26 byte payload (fixed length)
+    CC1101_PKTCTRL1,
+    0x04, // append RSSI + LQI status bytes to the RX FIFO
+    CC1101_PKTCTRL0,
+    0x00, // fixed length, FIFO mode, no CRC, no whitening
+    CC1101_FSCTRL1,
+    0x06, // IF = 26 MHz / 2^10 * 6 = 152.3 kHz
+    CC1101_MDMCFG4,
+    0x68, // DRATE_E = 8; RX filter BW 270 kHz (CHANBW_E=1,M=2)
+    CC1101_MDMCFG3,
+    0x4B, // DRATE_M = 75 -> 8.21 kBaud
+    CC1101_MDMCFG2,
+    0x02, // 2-FSK, data filter on, 16/16 bit sync word
+    CC1101_MDMCFG1,
+    0x22, // 4 byte preamble, CHANSPC_E = 2
+    CC1101_MDMCFG0,
+    0x00, // channel spacing (CHANNR = 0, unused)
+    CC1101_DEVIATN,
+    0x51, // deviation 57.1 kHz
+    CC1101_MCSM1,
+    0x0C, // RXOFF_MODE = stay in RX, TXOFF_MODE = IDLE
+    CC1101_MCSM0,
+    0x18, // autocalibrate on IDLE->RX/TX, PO_TIMEOUT 64
+    CC1101_FOCCFG,
+    0x16, // frequency offset compensation, limit BW/4
+    CC1101_AGCCTRL2,
+    0x07, // max LNA/LNA2 gain, MAGN_TARGET 42 dB
+    CC1101_AGCCTRL1,
+    0x00, // LNA2 gain reduced first, no relative CS offset
+    CC1101_AGCCTRL0,
+    0x91, // medium hysteresis, 16 sample AGC filter
+    CC1101_WORCTRL,
+    0xFB, // WOR unused
+    CC1101_FREND1,
+    0x56, // front end RX current settings
+    CC1101_FREND0,
+    0x10, // front end TX / PATABLE index
+    0x00,
+    0x00, // end of register list
+    0x00,
+    0xC0,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x00, // PATABLE (12 dBm entry)
 };
-
-
 
 /*
  * ViewDispatcher/View passes the view *model* to draw callbacks (input
@@ -151,11 +180,7 @@ static App* app_from_model(void* context) {
 }
 
 static void refresh_view(View* view) {
-    with_view_model(
-        view,
-        App** model,
-        { UNUSED(model); },
-        true);
+    with_view_model(view, App * *model, { UNUSED(model); }, true);
 }
 
 static const char* sensor_type_short(BresserProtocol protocol, uint8_t type) {
@@ -368,17 +393,12 @@ static void draw_main(Canvas* canvas, void* context) {
             canvas_set_font(canvas, FontSecondary);
             char rssi_line[32];
             snprintf(
-                rssi_line,
-                sizeof(rssi_line),
-                "868.300 MHz   %ld dBm",
-                (long)app->last_rssi_dbm);
-            canvas_draw_str_aligned(
-                canvas, 64, 35, AlignCenter, AlignBottom, rssi_line);
+                rssi_line, sizeof(rssi_line), "868.300 MHz   %ld dBm", (long)app->last_rssi_dbm);
+            canvas_draw_str_aligned(canvas, 64, 35, AlignCenter, AlignBottom, rssi_line);
             canvas_draw_str_aligned(
                 canvas, 64, 46, AlignCenter, AlignBottom, "Bresser 5-in-1 / 6-in-1");
         } else {
-            canvas_draw_str_aligned(
-                canvas, 64, 36, AlignCenter, AlignBottom, "Radio init failed");
+            canvas_draw_str_aligned(canvas, 64, 36, AlignCenter, AlignBottom, "Radio init failed");
         }
     } else {
         uint8_t first = 0;
@@ -389,11 +409,7 @@ static void draw_main(Canvas* canvas, void* context) {
             if(index >= count) break;
             if(!app->sensors[index].used) continue;
             draw_sensor_row(
-                canvas,
-                &app->sensors[index],
-                20 + row * 10,
-                index == selected,
-                list_reading);
+                canvas, &app->sensors[index], 20 + row * 10, index == selected, list_reading);
         }
     }
 
@@ -404,12 +420,7 @@ static void draw_main(Canvas* canvas, void* context) {
         canvas_draw_str(canvas, 2, 61, "Waiting for a sensor...");
     } else {
         char footer[32];
-        snprintf(
-            footer,
-            sizeof(footer),
-            "%u sensors  %lu frames",
-            count,
-            (unsigned long)frames);
+        snprintf(footer, sizeof(footer), "%u sensors  %lu frames", count, (unsigned long)frames);
         canvas_draw_str(canvas, 2, 61, footer);
     }
 
@@ -422,13 +433,12 @@ static void draw_main(Canvas* canvas, void* context) {
 
 static int32_t sin_deg_q8(int32_t deg) {
     static const uint8_t qsin[91] = {
-          0,   4,   9,  13,  18,  22,  27,  31,  35,  40,  44,  49,  53,
-         57,  62,  66,  70,  75,  79,  83,  87,  91,  96, 100, 104, 108,
-        112, 116, 120, 124, 127, 131, 135, 139, 143, 146, 150, 153, 157,
-        160, 164, 167, 171, 174, 177, 180, 183, 186, 190, 192, 195, 198,
-        201, 204, 206, 209, 211, 214, 216, 219, 221, 223, 225, 227, 229,
-        231, 233, 235, 236, 238, 240, 241, 243, 244, 245, 246, 247, 248,
-        249, 250, 251, 252, 253, 253, 254, 254, 254, 255, 255, 255, 255,
+        0,   4,   9,   13,  18,  22,  27,  31,  35,  40,  44,  49,  53,  57,  62,  66,
+        70,  75,  79,  83,  87,  91,  96,  100, 104, 108, 112, 116, 120, 124, 127, 131,
+        135, 139, 143, 146, 150, 153, 157, 160, 164, 167, 171, 174, 177, 180, 183, 186,
+        190, 192, 195, 198, 201, 204, 206, 209, 211, 214, 216, 219, 221, 223, 225, 227,
+        229, 231, 233, 235, 236, 238, 240, 241, 243, 244, 245, 246, 247, 248, 249, 250,
+        251, 252, 253, 253, 254, 254, 254, 255, 255, 255, 255,
     };
     deg %= 360;
     if(deg < 0) deg += 360;
@@ -448,34 +458,48 @@ static int32_t round_q8(int32_t val) {
 
 /* Tom Thumb 4x6 (CC0 / U8g2) for compact labels. */
 static const uint8_t u8g2_font_tom_thumb_4x6_tr[711] =
-  "_\0\2\2\2\3\3\4\4\3\6\0\377\5\377\5\0\0\343\1\315\2\252 \5\340\315\0!\6\265\310"
-  "\254\0\42\6\213\313$\25#\10\227\310\244\241\206\12$\10\227\310\215\70b\2%\10\227\310d\324F\1"
-  "&\10\227\310(\65R\22'\5\251\313\10(\6\266\310\251\62)\10\226\310\304\224\24\0*\6\217\312\244"
-  "\16+\7\217\311\245\225\0,\6\212\310)\0-\5\207\312\14.\5\245\310\4/\7\227\310Ve\4\60"
-  "\7\227\310-k\1\61\6\226\310\255\6\62\7\227\310\350T\16\63\10\227\310\350\224\27\0\64\10\227\310$"
-  "\65b\1\65\10\227\310\214\250\27\0\66\10\227\310\315\221F\0\67\10\227\310\314TF\0\70\10\227\310\214"
-  "\64\324\10\71\10\227\310\214\64\342\2:\6\255\311\244\0;\6\222\310e\5<\7\227\310\246\272\0=\6"
-  "\217\311\354\1>\7\227\310\344\252\4\77\10\227\310\314\224a\2@\7\227\310UC\13A\10\227\310UC"
-  "\251\0B\10\227\310\250\264\322\2C\6\227\310\315ZD\10\227\310\250d-\0E\10\227\310\214\70\342\0"
-  "F\10\227\310\214\70b\4G\10\227\310\315\221\222\0H\10\227\310$\65\224\12I\7\227\310\254X\15J"
-  "\7\227\310\226\252\2K\10\227\310$\265\222\12L\7\227\310\304\346\0M\10\227\310\244\61\224\12N\10\227"
-  "\310\244q\250\0O\7\227\310UV\5P\10\227\310\250\264b\4Q\10\227\310Uj$\1R\10\227\310"
-  "\250\64V\1S\7\227\310\355\274\0T\7\227\310\254\330\2U\7\227\310$W\22V\10\227\310$\253L"
-  "\0W\10\227\310$\65\206\12X\10\227\310$\325R\1Y\10\227\310$UV\0Z\7\227\310\314T\16"
-  "[\7\227\310\214X\16\134\6\217\311\344\2]\7\227\310\314r\4^\5\213\313\65_\5\207\310\14`\6"
-  "\212\313\304\0a\7\223\310\310\65\2b\10\227\310D\225\324\2c\6\223\310\315,d\10\227\310\246\245\222"
-  "\0e\6\223\310\235\2f\10\227\310\246\264b\2g\10\227\307\35\61%\0h\10\227\310D\225\254\0i"
-  "\6\265\310\244\1j\10\233\307f\30U\5k\10\227\310\304\264T\1l\7\227\310\310\326\0m\7\223\310"
-  "<R\0n\7\223\310\250d\5o\7\223\310U\252\2p\10\227\307\250\244V\4q\10\227\307-\225d"
-  "\0r\6\223\310\315\22s\10\223\310\215\70\22\0t\10\227\310\245\25\243\0u\7\223\310$+\11v\10"
-  "\223\310$\65R\2w\7\223\310\244q\4x\7\223\310\244\62\25y\11\227\307$\225dJ\0z\7\223"
-  "\310\254\221\6{\7\227\310\251:\12|\6\265\310(\1}\10\227\310\310\234\222\2~\6\213\313\215\4\0"
-  "\0\0\4\377\377\0";
+    "_\0\2\2\2\3\3\4\4\3\6\0\377\5\377\5\0\0\343\1\315\2\252 \5\340\315\0!\6\265\310"
+    "\254\0\42\6\213\313$\25#\10\227\310\244\241\206\12$\10\227\310\215\70b\2%\10\227\310d\324F\1"
+    "&\10\227\310(\65R\22'\5\251\313\10(\6\266\310\251\62)\10\226\310\304\224\24\0*\6\217\312\244"
+    "\16+\7\217\311\245\225\0,\6\212\310)\0-\5\207\312\14.\5\245\310\4/\7\227\310Ve\4\60"
+    "\7\227\310-k\1\61\6\226\310\255\6\62\7\227\310\350T\16\63\10\227\310\350\224\27\0\64\10\227\310$"
+    "\65b\1\65\10\227\310\214\250\27\0\66\10\227\310\315\221F\0\67\10\227\310\314TF\0\70\10\227\310\214"
+    "\64\324\10\71\10\227\310\214\64\342\2:\6\255\311\244\0;\6\222\310e\5<\7\227\310\246\272\0=\6"
+    "\217\311\354\1>\7\227\310\344\252\4\77\10\227\310\314\224a\2@\7\227\310UC\13A\10\227\310UC"
+    "\251\0B\10\227\310\250\264\322\2C\6\227\310\315ZD\10\227\310\250d-\0E\10\227\310\214\70\342\0"
+    "F\10\227\310\214\70b\4G\10\227\310\315\221\222\0H\10\227\310$\65\224\12I\7\227\310\254X\15J"
+    "\7\227\310\226\252\2K\10\227\310$\265\222\12L\7\227\310\304\346\0M\10\227\310\244\61\224\12N\10\227"
+    "\310\244q\250\0O\7\227\310UV\5P\10\227\310\250\264b\4Q\10\227\310Uj$\1R\10\227\310"
+    "\250\64V\1S\7\227\310\355\274\0T\7\227\310\254\330\2U\7\227\310$W\22V\10\227\310$\253L"
+    "\0W\10\227\310$\65\206\12X\10\227\310$\325R\1Y\10\227\310$UV\0Z\7\227\310\314T\16"
+    "[\7\227\310\214X\16\134\6\217\311\344\2]\7\227\310\314r\4^\5\213\313\65_\5\207\310\14`\6"
+    "\212\313\304\0a\7\223\310\310\65\2b\10\227\310D\225\324\2c\6\223\310\315,d\10\227\310\246\245\222"
+    "\0e\6\223\310\235\2f\10\227\310\246\264b\2g\10\227\307\35\61%\0h\10\227\310D\225\254\0i"
+    "\6\265\310\244\1j\10\233\307f\30U\5k\10\227\310\304\264T\1l\7\227\310\310\326\0m\7\223\310"
+    "<R\0n\7\223\310\250d\5o\7\223\310U\252\2p\10\227\307\250\244V\4q\10\227\307-\225d"
+    "\0r\6\223\310\315\22s\10\223\310\215\70\22\0t\10\227\310\245\25\243\0u\7\223\310$+\11v\10"
+    "\223\310$\65R\2w\7\223\310\244q\4x\7\223\310\244\62\25y\11\227\307$\225dJ\0z\7\223"
+    "\310\254\221\6{\7\227\310\251:\12|\6\265\310(\1}\10\227\310\310\234\222\2~\6\213\313\215\4\0"
+    "\0\0\4\377\377\0";
 
 static const char* wind_dir_cardinal(float deg) {
     static const char* const dirs[16] = {
-        "N",   "NNE", "NE",  "ENE", "E",   "ESE", "SE",  "SSE",
-        "S",   "SSW", "SW",  "WSW", "W",   "WNW", "NW",  "NNW",
+        "N",
+        "NNE",
+        "NE",
+        "ENE",
+        "E",
+        "ESE",
+        "SE",
+        "SSE",
+        "S",
+        "SSW",
+        "SW",
+        "WSW",
+        "W",
+        "WNW",
+        "NW",
+        "NNW",
     };
     int32_t d = ((int32_t)(deg + 0.5f)) % 360;
     if(d < 0) d += 360;
@@ -522,8 +546,7 @@ static void draw_detail(Canvas* canvas, void* context) {
     canvas_set_font(canvas, FontPrimary);
 
     if(!valid) {
-        canvas_draw_str_aligned(
-            canvas, 64, 32, AlignCenter, AlignBottom, "No sensor selected");
+        canvas_draw_str_aligned(canvas, 64, 32, AlignCenter, AlignBottom, "No sensor selected");
         return;
     }
 
@@ -556,9 +579,11 @@ static void draw_detail(Canvas* canvas, void* context) {
     format_temp(&sensor, temp, sizeof(temp));
     format_humidity(&sensor, hum, sizeof(hum));
     const char* temp_trim = temp;
-    while(*temp_trim == ' ') temp_trim++;
+    while(*temp_trim == ' ')
+        temp_trim++;
     const char* hum_trim = hum;
-    while(*hum_trim == ' ') hum_trim++;
+    while(*hum_trim == ' ')
+        hum_trim++;
 
     static const char* const labels[] = {"Temp:", "Wind:", "Rain:", "Batt:"};
     uint16_t label_w = 0;
@@ -573,21 +598,9 @@ static void draw_detail(Canvas* canvas, void* context) {
     /* Temperature / humidity / UV (UV may be absent) */
     canvas_draw_str(canvas, 2, 22, "Temp:");
     if(sensor.fields & BresserFieldUv) {
-        snprintf(
-            line,
-            sizeof(line),
-            "%s  %s UV %.1f",
-            temp_trim,
-            hum_trim,
-            (double)sensor.uv);
+        snprintf(line, sizeof(line), "%s  %s UV %.1f", temp_trim, hum_trim, (double)sensor.uv);
         if(val_x + (int32_t)canvas_string_width(canvas, line) > 127) {
-            snprintf(
-                line,
-                sizeof(line),
-                "%s %s UV%.1f",
-                temp_trim,
-                hum_trim,
-                (double)sensor.uv);
+            snprintf(line, sizeof(line), "%s %s UV%.1f", temp_trim, hum_trim, (double)sensor.uv);
         }
     } else {
         snprintf(line, sizeof(line), "%s  %s", temp_trim, hum_trim);
@@ -615,12 +628,7 @@ static void draw_detail(Canvas* canvas, void* context) {
         /* Meteorological direction is where the wind comes from; point the
          * arrow where it is blowing to, while the label keeps the source
          * bearing. */
-        draw_wind_rose(
-            canvas,
-            rose_cx,
-            rose_cy,
-            rose_r,
-            (int32_t)(sensor.wind_dir_deg + 180.5f));
+        draw_wind_rose(canvas, rose_cx, rose_cy, rose_r, (int32_t)(sensor.wind_dir_deg + 180.5f));
         snprintf(
             val,
             sizeof(val),
@@ -654,13 +662,7 @@ static void draw_detail(Canvas* canvas, void* context) {
     }
     canvas_draw_str(canvas, 2, 52, "Batt:");
     if(sensor.rssi > -200.0f && sensor.rssi < 0.0f) {
-        snprintf(
-            line,
-            sizeof(line),
-            "%s  %.0fdBm  %s",
-            batt,
-            (double)sensor.rssi,
-            channel);
+        snprintf(line, sizeof(line), "%s  %.0fdBm  %s", batt, (double)sensor.rssi, channel);
     } else {
         snprintf(line, sizeof(line), "%s  --dBm  %s", batt, channel);
     }
@@ -832,7 +834,8 @@ static void log_radio_registers(void) {
     uint8_t d_rate_e = mdm4 & 0x0f;
     uint8_t d_rate_m = mdm3;
     /* DRATE = (256 + DRATE_M) * 2^DRATE_E * f_xosc / 2^28 */
-    uint32_t baud = (uint32_t)(((uint64_t)(256 + d_rate_m) << d_rate_e) * 26000000ULL / 268435456ULL);
+    uint32_t baud =
+        (uint32_t)(((uint64_t)(256 + d_rate_m) << d_rate_e) * 26000000ULL / 268435456ULL);
 
     char msg[160];
     snprintf(
@@ -873,8 +876,7 @@ static void cc1101_read_rx_fifo(uint8_t* data, uint8_t size) {
     uint8_t rx[64] = {0};
     tx[0] = 0xFF; // FIFO, read, burst
     furi_hal_spi_acquire(&furi_hal_spi_bus_handle_subghz);
-    furi_hal_spi_bus_trx(
-        &furi_hal_spi_bus_handle_subghz, tx, rx, (size_t)size + 1, 1000);
+    furi_hal_spi_bus_trx(&furi_hal_spi_bus_handle_subghz, tx, rx, (size_t)size + 1, 1000);
     furi_hal_spi_release(&furi_hal_spi_bus_handle_subghz);
     memcpy(data, &rx[1], size);
 }
@@ -943,7 +945,6 @@ static void radio_start(App* app) {
     furi_hal_subghz_load_custom_preset(bresser_radio_preset);
     furi_hal_subghz_set_frequency_and_path(BRESSER_FREQUENCY);
     furi_hal_subghz_flush_rx();
-
 
     app->rx_running = true;
     app->rx_thread = furi_thread_alloc_ex("BresserRx", 4096, rx_thread_callback, app);
@@ -1111,7 +1112,7 @@ static View* create_view(App* app, ViewDrawCallback draw, ViewInputCallback inpu
     View* view = view_alloc();
     view_set_context(view, app); /* input callbacks receive this */
     view_allocate_model(view, ViewModelTypeLockFree, sizeof(App*));
-    with_view_model(view, App** model, { *model = app; }, false);
+    with_view_model(view, App * *model, { *model = app; }, false);
     view_set_draw_callback(view, draw);
     view_set_input_callback(view, input);
     return view;
@@ -1120,7 +1121,6 @@ static View* create_view(App* app, ViewDrawCallback draw, ViewInputCallback inpu
 static App* app_alloc(void) {
     App* app = malloc(sizeof(App));
     memset(app, 0, sizeof(App));
-
 
     app->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
 
