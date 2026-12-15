@@ -30,6 +30,16 @@ typedef enum {
     ViewIdDetail,
 } ViewId;
 
+typedef enum {
+    ListReadingTempHum = 0,
+    ListReadingWind,
+    ListReadingWindDir,
+    ListReadingRain,
+    ListReadingUv,
+    ListReadingStatus,
+    ListReadingCount,
+} ListReading;
+
 typedef struct {
     bool used;
     BresserProtocol protocol;
@@ -77,6 +87,7 @@ typedef struct {
     Sensor sensors[SENSOR_MAX];
     uint8_t sensor_count;
     uint8_t selected;
+    uint8_t list_reading;
     uint32_t frames_total;
     uint32_t last_frame_tick;
     bool have_frame;
@@ -182,26 +193,90 @@ static void format_age(uint32_t ticks, char* out, size_t size) {
 
 static void format_temp(const Sensor* sensor, char* out, size_t size) {
     if(sensor->fields & BresserFieldTemp) {
-        snprintf(out, size, "%4.1fC", (double)sensor->temp_c);
+        snprintf(out, size, "%5.1fC", (double)sensor->temp_c);
     } else {
-        snprintf(out, size, " --.-C");
+        snprintf(out, size, "%6s", "--.-C");
     }
 }
 
 static void format_humidity(const Sensor* sensor, char* out, size_t size) {
     if(sensor->fields & BresserFieldSoilMoisture) {
-        snprintf(out, size, "M%u%%", sensor->soil_moisture_pct);
+        snprintf(out, size, "M%2u%%", sensor->soil_moisture_pct);
     } else if(sensor->fields & BresserFieldHumidity) {
-        snprintf(out, size, "%2u%%", sensor->humidity);
+        snprintf(out, size, "%3u%%", sensor->humidity);
     } else {
-        snprintf(out, size, " --%%");
+        snprintf(out, size, "%4s", "--%");
     }
 }
 
-static void draw_sensor_row(Canvas* canvas, const Sensor* sensor, uint8_t y, bool selected) {
+static const char* wind_dir_cardinal(float deg);
+
+static void format_list_value(const Sensor* sensor, uint8_t mode, char* out, size_t size) {
+    switch(mode) {
+    case ListReadingWind:
+        if(sensor->fields & BresserFieldWind) {
+            snprintf(
+                out,
+                size,
+                "%.0f-%.0fkm/h",
+                (double)(sensor->wind_avg_ms * 3.6f),
+                (double)(sensor->wind_gust_ms * 3.6f));
+        } else {
+            snprintf(out, size, "--km/h");
+        }
+        break;
+    case ListReadingWindDir:
+        if(sensor->fields & BresserFieldWind) {
+            snprintf(
+                out,
+                size,
+                "%3s %3.0f",
+                wind_dir_cardinal(sensor->wind_dir_deg),
+                (double)sensor->wind_dir_deg);
+        } else {
+            snprintf(out, size, "%3s %3s", "--", "--");
+        }
+        break;
+    case ListReadingRain:
+        if(sensor->fields & BresserFieldRain) {
+            snprintf(out, size, "%5.1fmm", (double)sensor->rain_mm);
+        } else {
+            snprintf(out, size, "%5smm", "--");
+        }
+        break;
+    case ListReadingUv:
+        if(sensor->fields & BresserFieldUv) {
+            snprintf(out, size, "UV %.1f", (double)sensor->uv);
+        } else {
+            snprintf(out, size, "UV --");
+        }
+        break;
+    case ListReadingStatus: {
+        char rssi[12];
+        if(sensor->rssi > -200.0f && sensor->rssi < 0.0f) {
+            snprintf(rssi, sizeof(rssi), "%4.0fdBm", (double)sensor->rssi);
+        } else {
+            snprintf(rssi, sizeof(rssi), "%4s%s", "--", "dBm");
+        }
+        snprintf(out, size, "%-3s%s", sensor->battery_ok ? "OK" : "LOW", rssi);
+        break;
+    }
+    default:
+        out[0] = '\0';
+        break;
+    }
+}
+
+static void draw_sensor_row(
+    Canvas* canvas,
+    const Sensor* sensor,
+    uint8_t y,
+    bool selected,
+    uint8_t reading_mode) {
     char id[10];
     char temp[8];
     char hum[8];
+    char value[16];
     char line[32];
 
     if(sensor->protocol == BresserProtocol6in1) {
@@ -209,16 +284,31 @@ static void draw_sensor_row(Canvas* canvas, const Sensor* sensor, uint8_t y, boo
     } else {
         snprintf(id, sizeof(id), "%02lX", (unsigned long)sensor->id);
     }
-    format_temp(sensor, temp, sizeof(temp));
-    format_humidity(sensor, hum, sizeof(hum));
-    snprintf(
-        line,
-        sizeof(line),
-        "%c %-8s %s %s",
-        sensor->protocol == BresserProtocol6in1 ? '6' : '5',
-        id,
-        temp,
-        hum);
+    if(reading_mode == ListReadingTempHum) {
+        format_temp(sensor, temp, sizeof(temp));
+        format_humidity(sensor, hum, sizeof(hum));
+        snprintf(
+            line,
+            sizeof(line),
+            "%c %-8s %s%s",
+            sensor->protocol == BresserProtocol6in1 ? '6' : '5',
+            id,
+            temp,
+            hum);
+    } else {
+        format_list_value(sensor, reading_mode, value, sizeof(value));
+        int pad = 11 - (int)strlen(value);
+        if(pad < 1) pad = 1;
+        snprintf(
+            line,
+            sizeof(line),
+            "%c %-8s%*s%s",
+            sensor->protocol == BresserProtocol6in1 ? '6' : '5',
+            id,
+            pad,
+            "",
+            value);
+    }
 
     if(selected) {
         canvas_set_color(canvas, ColorBlack);
@@ -245,11 +335,13 @@ static void draw_main(Canvas* canvas, void* context) {
     uint8_t count;
     uint8_t selected;
     uint32_t frames;
+    uint8_t list_reading;
     bool radio_ok;
 
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     count = app->sensor_count;
     selected = app->selected;
+    list_reading = app->list_reading;
     frames = app->frames_total;
     radio_ok = app->radio_ok;
     bool blink_on = app->blink_on;
@@ -257,7 +349,7 @@ static void draw_main(Canvas* canvas, void* context) {
     canvas_clear(canvas);
     canvas_set_color(canvas, ColorBlack);
     canvas_set_font(canvas, FontPrimary);
-    canvas_draw_str(canvas, 2, 9, "Bresser 868.3");
+    canvas_draw_str(canvas, 2, 9, "Bresser 868.3GHz");
 
     canvas_set_font(canvas, FontSecondary);
     char status[12];
@@ -296,7 +388,12 @@ static void draw_main(Canvas* canvas, void* context) {
             uint8_t index = first + row;
             if(index >= count) break;
             if(!app->sensors[index].used) continue;
-            draw_sensor_row(canvas, &app->sensors[index], 20 + row * 10, index == selected);
+            draw_sensor_row(
+                canvas,
+                &app->sensors[index],
+                20 + row * 10,
+                index == selected,
+                list_reading);
         }
     }
 
@@ -460,6 +557,8 @@ static void draw_detail(Canvas* canvas, void* context) {
     format_humidity(&sensor, hum, sizeof(hum));
     const char* temp_trim = temp;
     while(*temp_trim == ' ') temp_trim++;
+    const char* hum_trim = hum;
+    while(*hum_trim == ' ') hum_trim++;
 
     static const char* const labels[] = {"Temp:", "Wind:", "Rain:", "Batt:"};
     uint16_t label_w = 0;
@@ -479,7 +578,7 @@ static void draw_detail(Canvas* canvas, void* context) {
             sizeof(line),
             "%s  %s UV %.1f",
             temp_trim,
-            hum,
+            hum_trim,
             (double)sensor.uv);
         if(val_x + (int32_t)canvas_string_width(canvas, line) > 127) {
             snprintf(
@@ -487,11 +586,11 @@ static void draw_detail(Canvas* canvas, void* context) {
                 sizeof(line),
                 "%s %s UV%.1f",
                 temp_trim,
-                hum,
+                hum_trim,
                 (double)sensor.uv);
         }
     } else {
-        snprintf(line, sizeof(line), "%s  %s", temp_trim, hum);
+        snprintf(line, sizeof(line), "%s  %s", temp_trim, hum_trim);
     }
     canvas_draw_str(canvas, val_x, 22, line);
 
@@ -912,6 +1011,14 @@ static void select_next(App* app) {
     furi_mutex_release(app->mutex);
 }
 
+static void cycle_list_reading(App* app, int8_t delta) {
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    int next = (int)app->list_reading + delta;
+    if(next < 0) next += ListReadingCount;
+    app->list_reading = (uint8_t)(next % ListReadingCount);
+    furi_mutex_release(app->mutex);
+}
+
 static bool main_input_callback(InputEvent* event, void* context) {
     App* app = context;
 
@@ -926,13 +1033,19 @@ static bool main_input_callback(InputEvent* event, void* context) {
     if(event->type == InputTypeShort || event->type == InputTypeRepeat) {
         switch(event->key) {
         case InputKeyUp:
-        case InputKeyLeft:
             select_previous(app);
             refresh_view(app->view_main);
             return true;
         case InputKeyDown:
-        case InputKeyRight:
             select_next(app);
+            refresh_view(app->view_main);
+            return true;
+        case InputKeyLeft:
+            cycle_list_reading(app, -1);
+            refresh_view(app->view_main);
+            return true;
+        case InputKeyRight:
+            cycle_list_reading(app, 1);
             refresh_view(app->view_main);
             return true;
         case InputKeyOk: {

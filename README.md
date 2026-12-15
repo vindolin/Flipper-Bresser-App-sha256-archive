@@ -18,6 +18,8 @@ is a passive listener and uses the Flipper's internal Sub-GHz antenna.
 * Merges the alternating 6-in-1 temperature/humidity and wind/rain frames into
   one sensor entry.
 * Live-updating list with selection; a detail page for the selected sensor.
+* Left/Right on the list cycles all readings: temperature/humidity, wind,
+  wind direction, rain, UV, and battery/RSSI.
 * Monospace list/detail data rows, detail wind display with an arrow pointing
   downwind plus a compass label for the source direction, and automatic
   dropping of wind decimals at 10 km/h to fit the rose.
@@ -35,7 +37,9 @@ is a passive listener and uses the Flipper's internal Sub-GHz antenna.
 
 | Control | Action |
 | --- | --- |
-| Up/Down or Left/Right | Select a sensor |
+| Up/Down | Select a sensor |
+| Left/Right (list) | Cycle displayed reading |
+| Left/Right (details) | Select a sensor |
 | OK | Open sensor details |
 | Back | Back to list / exit app |
 | Hold OK (list) | Clear all detected sensors |
