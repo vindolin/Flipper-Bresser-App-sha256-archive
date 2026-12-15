@@ -825,8 +825,11 @@ static int32_t rx_thread_callback(void* context) {
 
 static void refresh_timer_callback(void* context) {
     App* app = context;
-    app->last_rssi_dbm = (int32_t)furi_hal_subghz_get_rssi();
+    int32_t rssi = (int32_t)furi_hal_subghz_get_rssi();
+    furi_mutex_acquire(app->mutex, FuriWaitForever);
+    app->last_rssi_dbm = rssi;
     app->blink_on = !app->blink_on;
+    furi_mutex_release(app->mutex);
     refresh_view(app->view_main);
     refresh_view(app->view_detail);
 }
