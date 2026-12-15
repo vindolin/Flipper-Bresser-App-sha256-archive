@@ -18,6 +18,10 @@ is a passive listener and uses the Flipper's internal Sub-GHz antenna.
 * Merges the alternating 6-in-1 temperature/humidity and wind/rain frames into
   one sensor entry.
 * Live-updating list with selection; a detail page for the selected sensor.
+* Monospace list/detail data rows, detail wind display with an arrow pointing
+  downwind plus a compass label for the source direction, and automatic
+  dropping of wind decimals at 10 km/h to fit the rose.
+* Blinking status dot at the end of the list footer as an app-alive indicator.
 * Green LED blink when a new sensor is detected.
 * No configuration needed — just start the app.
 
@@ -39,6 +43,8 @@ is a passive listener and uses the Flipper's internal Sub-GHz antenna.
 
 The list row format is `protocol ID temperature humidity`. `6` means 6-in-1,
 `5` means 5-in-1. A `!` marks a sensor that has not been heard for 10 minutes.
+The selected row is highlighted, and the dot at the right of the bottom footer
+blinks while the app is running.
 
 ## Build
 
@@ -80,9 +86,10 @@ Do not hand-write them: the CC1101 modem block runs `MDMCFG4 (0x10) -> MDMCFG0
 receiver never sees a sync word.
 
 Data fields that a sensor does not provide are shown as `--`. In particular, a
-sensor without a UV sensor sends `0xff/0xf0`, which decodes to an all-zero
-inverted BCD value; that is treated as "not available" and the UV text is
-omitted instead of showing a fake `0.0`.
+sensor without a UV sensor sends `0xff/0xf0` (or `0xbb/0xb0` on newer hardware),
+which decodes to an all-zero/44.4 inverted BCD value; both are treated as "not
+available" and the UV text is omitted from the detail line instead of showing a
+fake reading.
 
 ## Notes and limitations
 
