@@ -31,12 +31,12 @@ typedef enum {
 } ViewId;
 
 typedef enum {
-    ListReadingTempHum = 0,
+    ListReadingStatus = 0,
+    ListReadingTempHum,
     ListReadingWind,
     ListReadingWindDir,
     ListReadingRain,
     ListReadingUv,
-    ListReadingStatus,
     ListReadingCount,
 } ListReading;
 
