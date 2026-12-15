@@ -26,7 +26,7 @@ and reverted (do not repeat it — see §4).
 
 | | |
 |---|---|
-| Project | `/home/tulpe/Projects/AI/bresser-flipper` — git repo on `main` (latest `0ce572a`) |
+| Project | `.//Projects/AI/bresser-flipper` — git repo on `main` (latest `0ce572a`) |
 | Sources | `bresser_weather.c` (UI, radio, sensor store), `bresser_protocol.c/.h` (decoder, no Flipper deps) |
 | Tests | `tests/test_protocol.c` (host-side, uses real frames + synthetic bit streams) |
 | Built app | `dist/bresser_weather.fap` (18084 bytes; current build) |
@@ -37,9 +37,9 @@ and reverted (do not repeat it — see §4).
 Build / test / deploy:
 
 ```bash
-cd /home/tulpe/Projects/AI/bresser-flipper
-/home/tulpe/.ufbt-venv/bin/ufbt                      # build
-/home/tulpe/.ufbt-venv/bin/ufbt launch               # install + run on attached Flipper
+cd .//Projects/AI/bresser-flipper
+.//.ufbt-venv/bin/ufbt                      # build
+.//.ufbt-venv/bin/ufbt launch               # install + run on attached Flipper
 gcc -std=c11 -Wall -Wextra -Werror -O1 -o /tmp/test_protocol \
     bresser_protocol.c tests/test_protocol.c -lm && /tmp/test_protocol
 ```
