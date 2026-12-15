@@ -130,7 +130,12 @@ bresser-flipper/
 ├── bresser_protocol.c    # 5-in-1 / 6-in-1 frame decoding
 ├── bresser_protocol.h
 ├── tests/test_protocol.c # host-side decoder tests with real frames
-├── icon.png
+├── docs/
+│   ├── changelog.md      # App Catalog changelog
+│   └── description.md    # App Catalog-safe description
+├── screenshots/          # App Catalog screenshots (512x256)
+├── icon.png              # 10x10 1-bit app icon
+├── LICENSE
 └── README.md
 ```
 
