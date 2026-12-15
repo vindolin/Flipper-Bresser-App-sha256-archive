@@ -65,6 +65,7 @@ typedef struct {
     FuriTimer* timer;
 
     volatile int32_t last_rssi_dbm;
+    volatile bool blink_on;
     volatile uint32_t packets_seen;
     volatile uint32_t decode_errors;
     volatile uint32_t fifo_errors;
@@ -225,10 +226,13 @@ static void draw_sensor_row(Canvas* canvas, const Sensor* sensor, uint8_t y, boo
         canvas_set_color(canvas, ColorWhite);
     }
 
-    canvas_draw_str(canvas, 2, y, line);
+    /* The selected highlight is one pixel taller below the baseline, so
+     * lower its text by one pixel to keep it visually centred. */
+    uint8_t text_y = y + (selected ? 1 : 0);
+    canvas_draw_str(canvas, 2, text_y, line);
 
     if((furi_get_tick() - sensor->last_seen) > STALE_MS) {
-        canvas_draw_str(canvas, 122, y, "!");
+        canvas_draw_str(canvas, 122, text_y, "!");
     }
 
     if(selected) {
@@ -248,6 +252,7 @@ static void draw_main(Canvas* canvas, void* context) {
     selected = app->selected;
     frames = app->frames_total;
     radio_ok = app->radio_ok;
+    bool blink_on = app->blink_on;
 
     canvas_clear(canvas);
     canvas_set_color(canvas, ColorBlack);
@@ -286,6 +291,7 @@ static void draw_main(Canvas* canvas, void* context) {
     } else {
         uint8_t first = 0;
         if(selected >= 4) first = selected - 3;
+        canvas_set_font(canvas, FontKeyboard);
         for(uint8_t row = 0; row < 4; ++row) {
             uint8_t index = first + row;
             if(index >= count) break;
@@ -308,6 +314,10 @@ static void draw_main(Canvas* canvas, void* context) {
             count,
             (unsigned long)frames);
         canvas_draw_str(canvas, 2, 61, footer);
+    }
+
+    if(blink_on) {
+        canvas_draw_disc(canvas, 124, 58, 2);
     }
 
     furi_mutex_release(app->mutex);
@@ -340,7 +350,7 @@ static int32_t round_q8(int32_t val) {
 }
 
 /* Tom Thumb 4x6 (CC0 / U8g2) for compact labels. */
-static const uint8_t u8g2_font_tom_thumb_4x6_tr[711] = 
+static const uint8_t u8g2_font_tom_thumb_4x6_tr[711] =
   "_\0\2\2\2\3\3\4\4\3\6\0\377\5\377\5\0\0\343\1\315\2\252 \5\340\315\0!\6\265\310"
   "\254\0\42\6\213\313$\25#\10\227\310\244\241\206\12$\10\227\310\215\70b\2%\10\227\310d\324F\1"
   "&\10\227\310(\65R\22'\5\251\313\10(\6\266\310\251\62)\10\226\310\304\224\24\0*\6\217\312\244"
@@ -442,6 +452,8 @@ static void draw_detail(Canvas* canvas, void* context) {
     canvas_draw_str_aligned(canvas, 126, 10, AlignRight, AlignBottom, age);
     canvas_draw_line(canvas, 0, 13, 127, 13);
 
+    canvas_set_font(canvas, FontKeyboard);
+
     char temp[8];
     char hum[8];
     format_temp(&sensor, temp, sizeof(temp));
@@ -455,7 +467,7 @@ static void draw_detail(Canvas* canvas, void* context) {
         uint16_t w = canvas_string_width(canvas, labels[i]);
         if(w > label_w) label_w = w;
     }
-    int32_t val_x = 2 + label_w + 4;
+    int32_t val_x = 2 + label_w + 2;
 
     char line[32];
 
@@ -469,6 +481,15 @@ static void draw_detail(Canvas* canvas, void* context) {
             temp_trim,
             hum,
             (double)sensor.uv);
+        if(val_x + (int32_t)canvas_string_width(canvas, line) > 127) {
+            snprintf(
+                line,
+                sizeof(line),
+                "%s %s UV%.1f",
+                temp_trim,
+                hum,
+                (double)sensor.uv);
+        }
     } else {
         snprintf(line, sizeof(line), "%s  %s", temp_trim, hum);
     }
@@ -486,12 +507,21 @@ static void draw_detail(Canvas* canvas, void* context) {
         const int32_t rose_left = rose_cx - rose_r;
 
         snprintf(val, sizeof(val), "%.1f-%.1fkm/h", (double)avg_kmh, (double)gust_kmh);
-        if(val_x + (int32_t)canvas_string_width(canvas, val) + 3 > rose_left) {
+        if(avg_kmh >= 9.95f || gust_kmh >= 9.95f ||
+           val_x + (int32_t)canvas_string_width(canvas, val) + 3 > rose_left) {
             snprintf(val, sizeof(val), "%.0f-%.0fkm/h", (double)avg_kmh, (double)gust_kmh);
         }
         canvas_draw_str(canvas, val_x, 32, val);
 
-        draw_wind_rose(canvas, rose_cx, rose_cy, rose_r, (int32_t)(sensor.wind_dir_deg + 0.5f));
+        /* Meteorological direction is where the wind comes from; point the
+         * arrow where it is blowing to, while the label keeps the source
+         * bearing. */
+        draw_wind_rose(
+            canvas,
+            rose_cx,
+            rose_cy,
+            rose_r,
+            (int32_t)(sensor.wind_dir_deg + 180.5f));
         snprintf(
             val,
             sizeof(val),
@@ -500,7 +530,7 @@ static void draw_detail(Canvas* canvas, void* context) {
             (double)sensor.wind_dir_deg);
         canvas_set_custom_u8g2_font(canvas, u8g2_font_tom_thumb_4x6_tr);
         canvas_draw_str_aligned(canvas, rose_cx, 42, AlignCenter, AlignBottom, val);
-        canvas_set_font(canvas, FontSecondary);
+        canvas_set_font(canvas, FontKeyboard);
     } else {
         canvas_draw_str(canvas, val_x, 32, "--");
     }
@@ -796,6 +826,7 @@ static int32_t rx_thread_callback(void* context) {
 static void refresh_timer_callback(void* context) {
     App* app = context;
     app->last_rssi_dbm = (int32_t)furi_hal_subghz_get_rssi();
+    app->blink_on = !app->blink_on;
     refresh_view(app->view_main);
     refresh_view(app->view_detail);
 }

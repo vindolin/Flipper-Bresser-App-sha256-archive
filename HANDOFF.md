@@ -7,16 +7,26 @@ measurements from the actual Flipper, not reasoning.
 them. Three real bugs were fixed and one plausible-looking "fix" was tried, measured,
 and reverted (do not repeat it — see §4).
 
+> **Update 2026-12-15:** This is now a git repository on `main` (`b1b53ea` initial import,
+> through `0ce572a`). Open items §8.1–§8.5 are completed: per-packet RSSI via
+> `APPEND_STATUS` (29-byte FIFO), mutex-protected draws, absent-UV handling for both
+> `0xFF/0xF0` and `0xBB/0xB0`, and removal of the unused async/bit-clock decoder.
+> Verified live on the Flipper through a camera feed: two stations (`07170443`, `07807149`),
+> list and detail views, Back navigation, and real packet RSSI around −94…−95 dBm (the
+> Listening screen still shows the ambient floor around −106 dBm). Note for CLI testing:
+> `input send` needs the full sequence `input send <key> press`, `input send <key> short`,
+> `input send <key> release`; a lone `short` is not acted on.
+
 ---
 
 ## 1. Where things are
 
 | | |
 |---|---|
-| Project | `/home/tulpe/Projects/AI/bresser-flipper` — **not a git repo**, no history |
+| Project | `/home/tulpe/Projects/AI/bresser-flipper` — git repo on `main` (latest `0ce572a`) |
 | Sources | `bresser_weather.c` (UI, radio, sensor store), `bresser_protocol.c/.h` (decoder, no Flipper deps) |
 | Tests | `tests/test_protocol.c` (host-side, uses real frames + synthetic bit streams) |
-| Built app | `dist/bresser_weather.fap` (15708 bytes) |
+| Built app | `dist/bresser_weather.fap` (18084 bytes; current build) |
 | Device | Flipper Zero, CFW **"Alenain"** = Unleashed fork, `unlshd-097e`, build 06-12-2026, firmware API 88.30, radio stack 1.20 |
 | Installed at | `/ext/apps/Sub-GHz/bresser_weather.fap` (currently installed and running) |
 | Toolchain | `~/.ufbt-venv/bin/ufbt` (SDK 1.5.1 → target 7, API 88.2 built / 88.30 on device) |
@@ -194,35 +204,26 @@ A **second station exists** (the user's other receiver sees it, and one earlier 
 had recorded `count=2`), but it was not heard during a 6-minute observation with the
 Flipper — either a slower transmitter or near the sensitivity limit.
 
-**RSSI in the UI is not trustworthy:** it reads −110…−116 dBm while frames decode perfectly.
-`furi_hal_subghz_get_rssi()` is sampled outside the packet, so it reports the noise floor,
-not the packet. The displayed value should be treated as cosmetic until fixed.
+**Packet RSSI is now real:** `PKTCTRL1 = 0x04` appends RSSI+LQI to the 27-byte FIFO, so the
+receiver reads 29 bytes and uses the appended byte for the sensor reading. Measured live
+packet RSSI is −94…−95 dBm. The value on the empty Listening screen still comes from
+`furi_hal_subghz_get_rssi()` sampled outside a packet, so it is the ambient noise floor
+(−106 dBm) and remains cosmetic.
 
 ---
 
-## 8. Open items (recommended order)
+## 8. Open items
 
-1. **`git init` + baseline commit.** There is no history at all; every fix above is
-   unattributable. Keep `*.fap` out of the repo (already in `.gitignore`).
-2. **Per-packet RSSI:** set `PKTCTRL1 = 0x04` (APPEND_STATUS) and raise `PKTLEN` to 29, then
-   read RSSI + LQI from the last two FIFO bytes. This also tells you whether station #2 is
-   being missed due to level or due to it simply transmitting rarely.
-3. **Data race in the draws:** `draw_main`/`draw_detail` read `sensor_count`/`sensors[]`
-   without `app->mutex` while the RX thread writes them. Now that draws see the real App,
-   a sensor appearing mid-draw can render a torn row. Fix by taking `app->mutex` in the
-   draws (no lock-order problem: nothing else takes model-then-mutex) or by copying sensor
-   snapshots into the view model.
-4. **Absent UV is shown as `0.0`:** the UV block only runs in the temperature/humidity frame
-   (`frame_flags == 0`, i.e. `msg[16] & 0x0f == 0`), so rtl_433's extra
-   `(msg[16] & 0x0f) == 0` condition is **redundant** here — the two decoders agree.
-   What actually matters: a sensor with no UV sends `msg[15] = 0xFF`, `msg[16] = 0xF0`
-   ("not available"), which this decoder (like rtl_433) maps to `0.0`, so the detail page
-   prints `UV 0.0`. Render `--` when `(uint8_t)~msg[15] == 0` instead.
-5. **Dead code:** `bresser_bit_decoder_feed()` and the whole bit-clock recovery in
-   `bresser_protocol.c` are never called (the app is pure packet mode), yet the host tests
-   exercise them. Either delete them or switch the radio path to async RX
-   (`furi_hal_subghz_start_async_rx`) and use them — the second option is the more robust
-   receiver, the first is the honest one.
+1. ~~`git init` + baseline commit.~~ Done (`b1b53ea` + history on `main`; `dist/` and
+   `*.fap` are ignored).
+2. ~~Per-packet RSSI.~~ Done (`PKTCTRL1 = 0x04`, 29-byte FIFO read; live packet RSSI is
+   used for the sensor reading).
+3. ~~Data race in the draws.~~ Done (`draw_main` locks for the whole draw; `draw_detail`
+   copies the selected sensor under `app->mutex` and draws after unlocking).
+4. ~~Absent UV shown as `0.0`.~~ Done for both known sentinels (`0xFF/0xF0` and the newer
+   `0xBB/0xB0`); UV is omitted when absent.
+5. ~~Dead async/bit-clock decoder.~~ Removed from `bresser_protocol.c/.h`; tests now cover
+   real frames, checksum rejection, UV sentinels and synthetic UV.
 6. `radio_stop()` calls `furi_hal_subghz_idle()` + `furi_hal_subghz_sleep()`; works across
    repeated launches (verified), but sleep is unusual for a FAP — consider idle + shutdown.
 
@@ -245,4 +246,7 @@ not the packet. The displayed value should be treated as cosmetic until fixed.
 
 Up/Down/Left/Right select, OK opens the detail page, Back returns/exits, Hold OK on the list
 clears all sensors, Hold OK on the detail page forgets the selected sensor. Rows show
-`protocol ID temperature humidity`, `!` marks a sensor unheard for 10 minutes.
+`protocol ID temperature humidity`, `!` marks a sensor unheard for 10 minutes. The detail
+page shows temp/humidity (+ UV when present), wind avg–gust in km/h with a wind rose and
+16-point compass label/degrees, rain, battery, packet RSSI, channel, sensor type and frame
+count.
