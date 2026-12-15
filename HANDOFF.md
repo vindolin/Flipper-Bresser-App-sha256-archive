@@ -247,12 +247,12 @@ packet RSSI is −94…−95 dBm. The value on the empty Listening screen still 
 
 ## 10. UI / controls (unchanged from the original design)
 
-Up/Down select, Left/Right on the list cycle the reading shown for all rows
-(temp/humidity, wind avg–gust km/h, wind direction, rain, UV, battery/RSSI); on the detail
-page Left/Right still select. OK opens the detail page, Back returns/exits, Hold OK on the
-list clears all sensors, Hold OK on the detail page forgets the selected sensor. Rows show
-`protocol ID reading`, with the default reading being `temperature humidity`; `!` marks a
-sensor unheard for 10 minutes. The detail
+Up/Down select, Left/Right on the list cycle the reading shown for all rows (battery/RSSI,
+temp/humidity, wind avg–gust km/h, wind direction, rain, UV); the list starts in the
+battery/RSSI mode. On the detail page Left/Right still select. OK opens the detail page,
+Back returns/exits, Hold OK on the list clears all sensors, Hold OK on the detail page
+forgets the selected sensor. Rows show `protocol ID reading`; `!` marks a sensor unheard
+for 10 minutes. The detail
 page shows temp/humidity (+ UV when present), wind avg–gust in km/h with a wind rose
 (arrow points downwind, label shows the source bearing) and 16-point compass label/degrees,
 rain, battery, packet RSSI, channel, sensor type and frame count. List/detail data rows use
