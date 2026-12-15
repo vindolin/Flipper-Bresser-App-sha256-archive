@@ -374,7 +374,7 @@ static void draw_main(Canvas* canvas, void* context) {
     canvas_clear(canvas);
     canvas_set_color(canvas, ColorBlack);
     canvas_set_font(canvas, FontPrimary);
-    canvas_draw_str(canvas, 2, 9, "Bresser 868.3GHz");
+    canvas_draw_str(canvas, 2, 9, "Bresser 868.3MHz");
 
     canvas_set_font(canvas, FontSecondary);
     char status[12];
